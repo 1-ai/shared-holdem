@@ -1,0 +1,93 @@
+# 공유 홀덤 — 웹 배포판
+
+claude.ai 아티팩트(`../shared-holdem.html`)를 claude.ai 밖에서도 쓸 수 있게 만든 독립 웹사이트입니다.
+
+| 파일 | 역할 |
+|---|---|
+| `index.html` | 배포할 페이지. **직접 고치지 말고** `build.mjs`로 다시 만듭니다. |
+| `room-shim.js` | claude.ai의 `window.claude.use('room')`를 PeerJS(WebRTC)로 흉내 내는 전송 계층 |
+| `build.mjs` | 원본에서 `index.html`을 만드는 스크립트 |
+| `.nojekyll` | GitHub Pages가 파일을 가공하지 않게 하는 빈 파일 |
+
+## 원본이 바뀌었을 때
+
+```bash
+node web/build.mjs
+```
+
+(`새 폴더`에서 실행) 원본에 doctype/charset/viewport를 붙이고, PeerJS와 `room-shim.js`를 게임 스크립트보다 먼저 불러오게 하고, claude.ai 전용 안내 문구 두 개를 웹용으로 바꿉니다. 문구를 못 찾으면 경고만 하고 계속합니다. `window.claude.use('room')` 호출이 없어지면 멈춥니다.
+
+## 로컬에서 실행
+
+```bash
+python -m http.server 8765 --directory web
+```
+
+http://localhost:8765 를 엽니다. 온라인 대전은 탭 두 개로 시험할 수 있습니다(한쪽에서 방 만들기, 다른 쪽에서 방 코드 입력).
+`file://`로 바로 열어도 AI 대전은 되지만, 온라인 대전은 http(s)에서 여는 것이 안전합니다.
+
+## 온라인 대전 전송 계층
+
+### 비교
+
+| 방식 | 계정 | 무료 범위 | 장점 | 단점 |
+|---|---|---|---|---|
+| **PeerJS (WebRTC) — 채택** | 필요 없음 | 공개 신호 서버 `0.peerjs.com` 무료(SLA 없음) | 설정 0, 데이터가 브라우저끼리 직접 오감, 서버 비용 없음 | 공개 서버가 가끔 느리거나 막힘. 일부 모바일망·회사망(대칭 NAT)에서는 TURN 중계가 필요할 수 있음 |
+| Firebase Realtime Database | Google 계정 + 프로젝트 | Spark: 동시 접속 100, 저장 1GB, 월 10GB 전송 | 매우 안정적, NAT 문제 없음 | 프로젝트 설정·보안 규칙 필요, 설정값이 페이지에 들어감 |
+| Supabase Realtime | Supabase 계정 | 무료: 동시 접속 200, 월 메시지 200만 | Broadcast 채널이 room 모양과 거의 같음 | 무료 프로젝트는 1주일 안 쓰면 일시정지 |
+| Cloudflare Workers + Durable Objects | Cloudflare 계정 | Workers 무료 하루 10만 요청, DO 무료 플랜 있음 | 내가 통제하는 WebSocket 서버, 가장 깔끔 | 서버 코드 배포·관리 필요 |
+
+계정 없이 바로 쓸 수 있어서 PeerJS로 만들었습니다. 연결이 불안정하다는 사람이 많아지면 `room-shim.js`만 Firebase나 Supabase 버전으로 바꾸면 됩니다. 게임 코드는 그대로 둡니다.
+
+### 동작 방식
+
+- 방 이름(`sh-<코드>`)마다 PeerJS ID `shared-holdem-v1-sh-<코드>`를 하나 정합니다. 먼저 들어온 브라우저(보통 방장)가 그 ID를 차지해 **허브**가 되고, 나머지는 허브에 DataChannel로 붙습니다.
+- 허브는 받은 메시지를 다른 모든 참가자에게 중계합니다. 그래서 room의 `emit`(방 전체 방송) / `on` / `peers` / `onPeers` / `leave` 의미가 그대로 유지됩니다.
+- 참가자 ID(`m.peer`)는 접속할 때마다 새로 만드는 논리 ID입니다. 새로고침한 참가자는 기존처럼 `localStorage` 토큰으로 자기 자리를 되찾습니다(시험해 봤고 약 10초 걸림).
+- **참가자별 ECDH + AES-GCM 암호화는 그대로입니다.** 허브가 된 브라우저나 PeerJS 서버는 공개키(`hello`/`hk`)만 보고, 패 정보(`st`, `join`)는 읽을 수 없습니다.
+- 허브가 떠나면 남은 사람 중 하나가 허브 ID를 이어받습니다. 다만 방장이 떠나면 게임 엔진도 사라지므로 게임은 끝납니다(원본과 같음).
+
+### 자체 신호 서버나 TURN을 쓰려면
+
+`index.html`에서 `room-shim.js`보다 먼저 아래처럼 넣습니다(`build.mjs`의 `head`에 추가하면 매번 들어감).
+
+```html
+<script>window.SH_PEER_OPTIONS={config:{iceServers:[{urls:'stun:stun.l.google.com:19302'},{urls:'turn:내-turn-서버:3478',username:'…',credential:'…'}]}};</script>
+```
+
+## 무료 정적 호스팅 배포
+
+배포할 것은 `web` 폴더 전체(`index.html`, `room-shim.js`, `.nojekyll`)뿐입니다. `build.mjs`와 `README.md`는 같이 올라가도 상관없습니다.
+
+| 호스팅 | 계정 | 방법 | 주소 예시 |
+|---|---|---|---|
+| **Netlify Drop** | Netlify(가입 무료) | 가장 쉬움. 브라우저에서 폴더를 끌어다 놓기 | `xxx.netlify.app` |
+| GitHub Pages | GitHub | 저장소에 올리고 Pages 켜기. 수정 이력이 남음 | `아이디.github.io/shared-holdem` |
+| Cloudflare Pages | Cloudflare | 대시보드에서 폴더 업로드 또는 `wrangler pages deploy web` | `xxx.pages.dev` |
+
+### A. Netlify Drop (추천: 가장 빠름)
+1. https://app.netlify.com/drop 에 접속해 로그인합니다.
+2. `새 폴더\web` 폴더를 페이지에 끌어다 놓습니다.
+3. 나온 `https://…netlify.app` 주소를 친구와 나눕니다. 다시 올릴 때는 사이트의 **Deploys** 탭에 폴더를 다시 끌어다 놓습니다.
+
+### B. GitHub Pages
+```bash
+cd "새 폴더/web"
+git init -b main
+git add index.html room-shim.js .nojekyll README.md build.mjs
+git commit -m "공유 홀덤 웹 배포판"
+gh repo create shared-holdem --public --source . --push
+gh api -X POST repos/{owner}/shared-holdem/pages -f "source[branch]=main" -f "source[path]=/"
+```
+1~2분 뒤 `https://<아이디>.github.io/shared-holdem/`에서 열립니다. (`build.mjs`는 `../shared-holdem.html`을 읽으므로, 빌드는 지금처럼 `새 폴더`에서 합니다.) GitHub Pages 무료판은 공개 저장소가 필요합니다.
+
+### C. Cloudflare Pages
+```bash
+npx wrangler pages deploy web --project-name shared-holdem
+```
+처음 실행하면 브라우저에서 Cloudflare 로그인을 요청합니다.
+
+## 알려진 한계
+- PeerJS 공개 신호 서버는 무료 공용 서비스라 가끔 연결이 느리거나 실패할 수 있습니다. 실패하면 방을 다시 만들면 됩니다.
+- 아주 드물게 방 코드가 다른 사람의 방과 겹치면 그 방에 붙습니다. 5자리 코드라 3,300만 가지가 넘어서 현실적으로는 거의 일어나지 않습니다.
+- 대칭 NAT 환경(일부 LTE/5G, 회사망)에서는 연결이 안 될 수 있습니다. 이때는 TURN 서버를 설정해야 합니다(위 참고).

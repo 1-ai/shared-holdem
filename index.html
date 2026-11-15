@@ -1,0 +1,1707 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="2~4인 공유 카드 홀덤 — AI 대전과 온라인 대전">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%231d5c43'/%3E%3Ctext x='32' y='46' font-size='40' text-anchor='middle' fill='%23fff'%3E%E2%99%A0%3C/text%3E%3C/svg%3E">
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js" crossorigin="anonymous"></script>
+<script src="room-shim.js"></script>
+<title>공유 홀덤</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Black+Han+Sans&family=Noto+Sans+KR:wght@400;500;700;900&display=swap">
+<style>
+/* Layout: 펠트 테이블(다른 플레이어 1~3자리 · 공유카드 5칸 · 내 자리) + 아래 조작 패널, 넓은 화면에선 오른쪽에 진행 기록 */
+:root{
+  --bg:#e9ece6; --fg:#1b2420; --muted:#5b6a62; --panel:#ffffff; --line:#cfd6cf;
+  --felt:#1d5c43; --felt-deep:#123d2c; --felt-fg:#eaf4ee; --felt-muted:#a9c7b6;
+  --brass:#c9a24a; --brass-fg:#2a1f05; --danger:#b5443c; --sel:#f3c64f;
+  --packA:#2d5ea8; --packB:#a8352d; --me:#2f86f0; --ai:#f0702e;
+  --font-display:"Black Han Sans","Noto Sans KR",system-ui,sans-serif;
+  --font-body:"Noto Sans KR",system-ui,-apple-system,"Malgun Gothic",sans-serif;
+  --cw:clamp(52px,12.5vw,80px);
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#0f1412; --fg:#e4ece7; --muted:#93a59b; --panel:#18201c; --line:#2a3530;
+  --felt:#174a36; --felt-deep:#0c2b1f; --felt-fg:#e4f1e9; --felt-muted:#93b5a2;
+  --brass:#d4ae58; --brass-fg:#2a1f05; --danger:#d2645b; --sel:#f3c64f;
+  --packA:#4677c4; --packB:#c4514a; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#0f1412; --fg:#e4ece7; --muted:#93a59b; --panel:#18201c; --line:#2a3530;
+  --felt:#174a36; --felt-deep:#0c2b1f; --felt-fg:#e4f1e9; --felt-muted:#93b5a2;
+  --brass:#d4ae58; --brass-fg:#2a1f05; --danger:#d2645b; --sel:#f3c64f;
+  --packA:#4677c4; --packB:#c4514a; color-scheme:dark}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size:14px;line-height:1.5;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:12px 24px}
+button{font:inherit;cursor:pointer;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--fg);padding:8px 14px;font-weight:500}
+button:hover:not(:disabled){border-color:var(--brass)}
+button:focus-visible,.card:focus-visible{outline:3px solid var(--sel);outline-offset:2px}
+button:disabled{opacity:.45;cursor:not-allowed}
+button.primary{background:var(--brass);color:var(--brass-fg);border-color:var(--brass);font-weight:700}
+button.danger{color:var(--danger)}
+.wrap{max-width:1180px;margin:0 auto;display:flex;flex-direction:column;gap:12px}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header h1{font-family:var(--font-display);font-weight:400;font-size:28px;margin:0;letter-spacing:.02em}
+header h1 small{font-family:var(--font-body);font-size:12px;color:var(--muted);font-weight:500;margin-left:8px;letter-spacing:0}
+.hbtns{display:flex;gap:8px;flex-wrap:wrap}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:12px;align-items:start}
+@media (max-width:860px){.layout{grid-template-columns:minmax(0,1fr)}}
+.table{background:radial-gradient(ellipse at 50% 40%,var(--felt) 0%,var(--felt-deep) 100%);color:var(--felt-fg);border-radius:18px;padding:14px;display:flex;flex-direction:column;gap:14px;box-shadow:inset 0 0 0 6px rgba(0,0,0,.18)}
+.seat{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+.seat-info{min-width:130px;display:flex;flex-direction:column;gap:2px}
+.nm{font-weight:700;font-size:16px;display:flex;align-items:center;gap:6px}
+.role{font-size:11px;font-weight:700;padding:1px 7px;border-radius:99px;background:rgba(255,255,255,.14);color:var(--felt-fg);letter-spacing:.04em}
+.role.first{background:var(--brass);color:var(--brass-fg)}
+.chips{font-variant-numeric:tabular-nums;font-size:22px;font-weight:900;color:var(--brass)}
+.sub{font-size:12px;color:var(--felt-muted)}
+.sub b{color:var(--felt-fg)}
+.hn{font-weight:700;font-size:13px;background:rgba(0,0,0,.28);padding:2px 8px;border-radius:6px;align-self:flex-start;margin-top:2px}
+.cards{display:flex;gap:6px;flex-wrap:wrap;min-height:calc(var(--cw)*1.42)}
+.board{display:flex;flex-direction:column;gap:8px;align-items:center;padding:10px 0;border-block:1px dashed rgba(255,255,255,.18)}
+.slots{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+.slot{display:flex;flex-direction:column;align-items:center;gap:4px}
+.sl-l{font-size:11px;color:var(--felt-muted);white-space:nowrap}
+.info{display:flex;gap:6px 14px;flex-wrap:wrap;justify-content:center;font-size:12px;color:var(--felt-muted);font-variant-numeric:tabular-nums}
+.info b{color:var(--felt-fg)}
+.info .pot{font-size:15px;color:var(--brass);font-weight:700}
+.info .warn{color:var(--sel);font-weight:700}
+.legend{display:inline-flex;align-items:center;gap:4px}
+.legend i{width:10px;height:10px;border-radius:2px;display:inline-block}
+/* cards — 카드 앞면은 항상 흰 종이 */
+.card{width:var(--cw);height:calc(var(--cw)*1.42);border-radius:7px;background:#fffdf7;color:#1c1c1c;position:relative;
+  box-shadow:0 2px 5px rgba(0,0,0,.35);display:flex;flex-direction:column;justify-content:space-between;padding:4px 5px 8px;
+  font-weight:900;user-select:none;flex:none;transition:transform .15s}
+.card .tl{font-size:calc(var(--cw)*.3);line-height:1}
+.card .tl small{display:block;font-size:.8em}
+.card .mid{font-size:calc(var(--cw)*.5);text-align:center;line-height:1;margin-bottom:2px}
+.card.red{color:#c0322a}
+.card i.pk{position:absolute;left:0;right:0;bottom:0;height:5px;border-radius:0 0 7px 7px}
+i.pkA{background:var(--packA)} i.pkB{background:var(--packB)}
+.card.joker{color:#5a3d8a;align-items:center;justify-content:center;gap:2px}
+.card.joker .mid{font-size:calc(var(--cw)*.4)}
+.card.joker .jk{font-size:calc(var(--cw)*.15);letter-spacing:.06em}
+.card.back{--pk:var(--packA);background:repeating-linear-gradient(45deg,var(--pk) 0 5px,color-mix(in srgb,var(--pk) 70%,#fff) 5px 10px);border:3px solid #fffdf7;align-items:center;justify-content:center}
+.card.back.pkB{--pk:var(--packB)}
+.card.back .bk{background:#fffdf7;color:var(--pk);border-radius:4px;padding:0 5px;font-size:calc(var(--cw)*.22)}
+.card.empty{background:transparent;box-shadow:none;border:2px dashed rgba(255,255,255,.28)}
+.card.clickable{cursor:pointer}
+.card.clickable:hover{transform:translateY(-4px)}
+.card.sel{transform:translateY(-10px);box-shadow:0 0 0 3px var(--sel),0 6px 12px rgba(0,0,0,.4)}
+.card.hl{box-shadow:0 0 0 3px var(--brass),0 2px 5px rgba(0,0,0,.35)}
+.card.fade{opacity:.5}
+.card.mine::after{content:"";position:absolute;inset:0;border-radius:7px;background:rgba(18,61,44,.18)}
+.card .tag{position:absolute;top:-8px;left:50%;transform:translateX(-50%);font-size:10px;font-weight:700;background:var(--felt-deep);color:var(--felt-fg);border:1px solid rgba(255,255,255,.3);padding:0 5px;border-radius:99px;white-space:nowrap;z-index:1}
+.card.pulse{animation:pulse 1.2s ease-in-out infinite}
+@keyframes pulse{50%{box-shadow:0 0 0 4px var(--sel),0 2px 5px rgba(0,0,0,.35)}}
+@media (prefers-reduced-motion:reduce){.card{transition:none}.card.pulse{animation:none;box-shadow:0 0 0 3px var(--sel)}}
+/* 쇼다운 하이라이트: 파랑=나, 주황=비교 상대(승자 또는 가장 강한 상대), 두 줄=둘 다 사용, 얇은 테두리=키커 */
+.card.u-me{box-shadow:0 0 0 4px var(--me),0 6px 14px rgba(0,0,0,.45)}
+.card.u-ai{box-shadow:0 0 0 4px var(--ai),0 6px 14px rgba(0,0,0,.45)}
+.card.u-both{box-shadow:0 0 0 4px var(--me),0 0 0 8px var(--ai),0 6px 14px rgba(0,0,0,.45)}
+.card.kick.u-me{box-shadow:0 0 0 2px var(--me)}
+.card.kick.u-ai{box-shadow:0 0 0 2px var(--ai)}
+.card.kick.u-both{box-shadow:0 0 0 2px var(--me),0 0 0 4px var(--ai)}
+.card.u-me:not(.kick),.card.u-ai:not(.kick),.card.u-both:not(.kick){transform:translateY(-4px)}
+.tag.t-me{background:var(--me);border-color:var(--me);color:#fff}
+.tag.t-ai{background:var(--ai);border-color:var(--ai);color:#fff}
+.tag.t-both{background:linear-gradient(90deg,var(--me) 50%,var(--ai) 50%);border-color:transparent;color:#fff}
+.tag.t-kick{opacity:.85;font-weight:500}
+.live{font-size:12px;color:var(--felt-fg);background:rgba(0,0,0,.25);border-radius:6px;padding:3px 8px;margin-top:4px;align-self:flex-start}
+.live b{color:var(--sel)}
+#seatYou .hn{background:var(--me);color:#fff}
+/* 다른 플레이어 자리 */
+.opps{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:10px}
+.oseat{--cw:clamp(40px,8vw,58px);background:rgba(0,0,0,.16);border-radius:12px;padding:8px 10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;min-width:0}
+.oseat .seat-info{min-width:0}
+.oseat .nm{font-size:14.5px;flex-wrap:wrap}
+.oseat .chips{font-size:18px}
+.oseat .hn{background:var(--ai);color:#fff}
+.oseat.fold{opacity:.55} .oseat.out{opacity:.4}
+.oseat.turn,#seatYou.turn{box-shadow:0 0 0 2px var(--sel);border-radius:12px}
+#seatYou{padding:4px}
+.badge{font-size:10.5px;font-weight:700;padding:1px 7px;border-radius:99px;background:rgba(255,255,255,.14);color:var(--felt-fg);white-space:nowrap}
+.badge.fold{background:#7a2e28;color:#fff} .badge.allin{background:var(--sel);color:#2a1f05}
+.card.back.pkN{--pk:#68736d}
+.sd-row.ot{border-color:var(--line)}
+.box select{font:inherit;padding:6px 8px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
+/* 진행 단계 */
+.steps{display:flex;gap:4px;overflow-x:auto;padding-bottom:2px;scrollbar-width:thin}
+.steps span{flex:none;font-size:12px;padding:4px 10px;border-radius:99px;background:var(--panel);border:1px solid var(--line);color:var(--muted);white-space:nowrap}
+.steps span.done{color:var(--fg);opacity:.6}
+.steps span.on{background:var(--brass);border-color:var(--brass);color:var(--brass-fg);font-weight:700}
+/* 결과 패널 */
+.sd{display:flex;flex-direction:column;gap:8px}
+.sd-row{display:grid;grid-template-columns:52px auto minmax(0,1fr);gap:10px;align-items:center;padding:8px 10px;border-radius:10px;border:2px solid var(--line)}
+.sd-row.me{border-color:var(--me)} .sd-row.ai{border-color:var(--ai)}
+.sd-row.win{background:color-mix(in srgb,var(--brass) 14%,transparent)}
+.sd-row .who{font-weight:900;font-size:15px}
+.sd-row.me .who{color:var(--me)} .sd-row.ai .who{color:var(--ai)}
+.mini{--cw:36px;display:flex;gap:3px}
+.mini .card{padding:2px 3px 6px;border-radius:5px}
+.mini .card .mid{display:none}
+.mini .card.kick{opacity:.6}
+.sd-row .desc b{font-size:15px}
+.sd-row .desc span{display:block;color:var(--muted);font-size:12.5px}
+.verdict{font-size:16px;font-weight:700}
+.verdict small{display:block;font-weight:500;color:var(--muted);font-size:13px}
+@media (max-width:520px){.sd-row{grid-template-columns:auto minmax(0,1fr)}.sd-row .mini{grid-column:1/-1;order:3}}
+/* controls */
+.controls{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:10px;min-height:96px}
+.controls p{margin:0}
+.controls .hint{color:var(--muted);font-size:13px}
+.btns{display:flex;gap:8px;flex-wrap:wrap}
+.betsum{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.betsum div{border:1px solid var(--line);border-radius:10px;padding:6px 10px;display:flex;flex-direction:column}
+.betsum span{font-size:11.5px;color:var(--muted);line-height:1.3}
+.betsum b{font-size:20px;font-variant-numeric:tabular-nums}
+.betsum .c-me{color:var(--me)} .betsum .c-ai{color:var(--ai)}
+@media (max-width:600px){.betsum{grid-template-columns:repeat(2,minmax(0,1fr))}}
+#betCalc b{color:var(--fg)}
+.chips small{font-size:12px;font-weight:500;color:var(--felt-muted);margin-left:4px}
+.slider{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.slider input{flex:1;min-width:160px;accent-color:var(--brass)}
+.quick{display:flex;gap:6px}
+.quick button{padding:4px 10px;font-size:12px}
+.result{font-size:16px;font-weight:700}
+.thinking{color:var(--muted);display:flex;align-items:center;gap:8px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--brass);animation:blink 1s infinite}
+@keyframes blink{50%{opacity:.2}}
+/* log */
+aside{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:8px;max-height:640px;min-width:0}
+aside h2{font-size:13px;margin:0;color:var(--muted);letter-spacing:.06em}
+#log{overflow-y:auto;display:flex;flex-direction:column;gap:3px;font-size:12.5px}
+#log .round{margin-top:8px;padding-top:6px;border-top:1px solid var(--line);font-size:13px}
+#log .sys{color:var(--muted)}
+#log .win{font-weight:700;color:var(--brass)}
+.cs{font-weight:700;white-space:nowrap}.cs.r{color:var(--danger)}
+@media (max-width:860px){aside{max-height:260px}}
+/* overlay + rules */
+.overlay{position:fixed;inset:0;background:rgba(5,15,10,.6);display:flex;align-items:center;justify-content:center;padding:16px;z-index:20}
+.box{background:var(--panel);color:var(--fg);border-radius:16px;padding:22px;max-width:440px;width:100%;display:flex;flex-direction:column;gap:14px;border:1px solid var(--line)}
+.box h2{font-family:var(--font-display);font-weight:400;font-size:26px;margin:0}
+.box label{display:flex;justify-content:space-between;align-items:center;gap:10px;font-weight:500}
+.box input{font:inherit;width:100px;padding:6px 8px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
+.muted{color:var(--muted)}
+dialog{max-width:640px;width:calc(100% - 32px);border:1px solid var(--line);border-radius:16px;background:var(--panel);color:var(--fg);padding:0}
+dialog::backdrop{background:rgba(5,15,10,.6)}
+.rules{padding:20px 22px;max-height:75vh;overflow-y:auto}
+.rules h2{font-family:var(--font-display);font-weight:400;margin:0 0 8px;font-size:24px}
+.rules h3{font-size:14px;margin:14px 0 4px}
+.rules ol,.rules ul{margin:0;padding-left:20px}
+.rules table{border-collapse:collapse;font-size:12.5px;width:100%}
+.rules td{border-bottom:1px solid var(--line);padding:3px 6px}
+.rules th{text-align:left;font-size:11.5px;color:var(--muted);font-weight:500;padding:3px 6px;border-bottom:1px solid var(--line)}
+.st{font-size:11.5px;padding:1px 7px;border-radius:99px;white-space:nowrap;border:1px solid var(--line)}
+.st.all{background:color-mix(in srgb,var(--brass) 22%,transparent)}
+.st.mine{background:color-mix(in srgb,var(--me) 20%,transparent)}
+.st.ai{background:color-mix(in srgb,var(--ai) 20%,transparent)}
+.kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;font-size:13px}
+.kv dt{color:var(--muted)} .kv dd{margin:0}
+.hist{list-style:none;padding:0;margin:0;font-size:13px;display:flex;flex-direction:column;gap:2px}
+.hist .rh{margin-top:6px;font-weight:700;font-size:12px;color:var(--muted)}
+.infolink{background:transparent;border:1px solid rgba(255,255,255,.35);color:var(--felt-fg);padding:2px 10px;font-size:12px;border-radius:99px}
+.bh-round{border:1px solid var(--line);border-radius:10px;padding:10px 14px;margin:10px 0}
+.bh-round>summary{cursor:pointer;font-weight:700}
+.bh-round>summary small{font-weight:400;color:var(--muted);margin-left:6px}
+.bh-item{border-left:3px solid var(--ai);padding:4px 0 4px 10px;margin:10px 0;font-size:13.5px;line-height:1.6}
+.bh-item .bt{font-weight:700;font-size:13px;color:var(--ai)}
+.bh-item ul{margin:4px 0;padding-left:18px}
+.bh-item .why{margin:4px 0 0;font-size:12px;color:var(--muted)}
+.bh-item details{font-size:12px;margin-top:4px}
+.bh-res{font-size:13px;background:rgba(127,127,127,.1);border-radius:8px;padding:6px 10px;margin-top:8px}
+.dk{width:100%;border-collapse:collapse;font-size:13px}
+.dk th,.dk td{padding:4px 6px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+.dk th{white-space:nowrap;width:1%}
+.dk .n{color:var(--muted);white-space:nowrap;width:1%;text-align:right}
+.dk .g{text-decoration:underline dotted}
+.dsum{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 4px}
+.dsum span{background:rgba(127,127,127,.12);border-radius:8px;padding:4px 10px;font-size:13px}
+.modes{display:flex;gap:4px;background:rgba(127,127,127,.12);border-radius:10px;padding:4px}
+.modes button{flex:1;border:0;background:transparent;padding:8px;border-radius:8px;font-weight:700}
+.modes button.on{background:var(--panel);box-shadow:0 1px 3px rgba(0,0,0,.15)}
+.pane{display:flex;flex-direction:column;gap:10px}
+.netbox{display:flex;flex-direction:column;gap:6px;border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.netstatus{margin:0;font-size:13.5px;font-weight:700;color:var(--me)}
+.netstatus .code{font-family:var(--font-display,inherit);font-size:26px;letter-spacing:.2em;color:var(--fg);display:block;margin:2px 0}
+.netchip{white-space:nowrap;font-size:12px;padding:3px 10px;border-radius:99px;background:rgba(127,127,127,.15);align-self:center}
+.netchip.ok{background:color-mix(in srgb,#2fa36b 25%,transparent)}
+.netchip.bad{background:color-mix(in srgb,#d9534f 25%,transparent)}
+.helper{margin-top:12px;border:1px dashed var(--me);border-radius:12px;padding:10px 14px;font-size:13.5px;line-height:1.6;background:color-mix(in srgb,var(--me) 7%,transparent)}
+.helper .ht{font-weight:700;color:var(--me);margin-bottom:2px}
+.helper .ht small{font-weight:400;color:var(--muted);margin-left:6px;font-size:11.5px}
+.helper ul{margin:4px 0;padding-left:18px}
+.helper .tips{font-size:12.5px;color:var(--muted)}
+.helper .thinking{margin:0}
+.chat{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px 14px;display:flex;flex-direction:column;gap:8px}
+.chathead{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.chathead h2{font-size:14px;margin:0}
+.chathead button{padding:4px 10px;font-size:12.5px}
+.chatlist{overflow-y:auto;min-height:90px;max-height:320px;display:flex;flex-direction:column;gap:6px;font-size:14.5px}
+.mic{white-space:nowrap}
+.mic.on{background:var(--danger);border-color:var(--danger);color:#fff;animation:blink 1.2s infinite}
+.bubble{position:relative;flex-basis:100%;align-self:flex-start;background:#fffdf7;color:#1c1c1c;border-radius:12px;padding:6px 11px;font-size:13.5px;font-weight:500;line-height:1.4;max-width:min(100%,340px);box-shadow:0 3px 8px rgba(0,0,0,.35);margin-bottom:6px;animation:pop .25s ease-out}
+.bubble::after{content:"";position:absolute;left:20px;bottom:-7px;border:7px solid transparent;border-top-color:#fffdf7;border-bottom:0}
+.bubble.me{background:#dcebff}
+.bubble.me::after{border-top-color:#dcebff}
+@keyframes pop{from{transform:scale(.85);opacity:0}to{transform:none;opacity:1}}
+@media (prefers-reduced-motion:reduce){.bubble{animation:none}.mic.on{animation:none}}
+.chatlist .m{padding:5px 9px;border-radius:10px;max-width:92%;line-height:1.45}
+.chatlist .m.me{align-self:flex-end;background:color-mix(in srgb,var(--me) 18%,transparent)}
+.chatlist .m.ai{align-self:flex-start;background:color-mix(in srgb,var(--ai) 15%,transparent)}
+.chatlist .m b{font-size:11.5px;display:block;color:var(--muted)}
+.chatlist .sys{font-size:11.5px;color:var(--muted);text-align:center}
+.chatform{display:flex;gap:6px}
+.chatform input{flex:1;min-width:0;font:inherit;padding:6px 8px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
+.helpbtn{margin-top:6px;border-color:var(--me);color:var(--me)}
+.rules .foot{display:flex;justify-content:flex-end;padding:12px 22px;border-top:1px solid var(--line)}
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>공유 홀덤<small>v1.6 · 당신 vs AI</small></h1>
+    <div class="hbtns">
+      <span id="netChip" class="netchip" hidden></span>
+      <button id="infoBtn" type="button" class="primary">카드 기록</button>
+      <button id="helpBtn" type="button" aria-pressed="false">도우미 OFF</button>
+      <button id="behindBtn" type="button">AI 비하인드</button>
+      <button id="rulesBtn" type="button">규칙 보기</button>
+      <button id="newBtn" type="button">새 게임</button>
+    </div>
+  </header>
+  <div class="layout">
+    <div style="display:flex;flex-direction:column;gap:12px;min-width:0">
+      <div class="steps" id="steps"></div>
+      <section class="table">
+        <div class="opps" id="opps"></div>
+        <div class="board" id="board"></div>
+        <div class="seat" id="seatYou"></div>
+      </section>
+      <section class="controls" id="controls"></section>
+      <section id="chatBox" class="chat" hidden>
+        <div class="chathead"><h2>테이블 대화</h2><span id="chatState" class="muted"></span><span style="flex:1"></span>
+          <button type="button" id="ttsStop" hidden>■ 읽기 멈춤</button>
+          <button type="button" id="ttsBtn" hidden aria-pressed="true">🔊 AI 목소리 켜짐</button></div>
+        <div id="chatList" class="chatlist" aria-live="polite"></div>
+        <form id="chatForm" class="chatform">
+          <button type="button" id="micBtn" class="mic" hidden aria-pressed="false" title="눌러서 말하기 — 말을 멈추면 자동으로 보내요">🎤 말하기</button>
+          <input id="chatIn" type="text" maxlength="200" placeholder="AI에게 한마디 (허세도 OK)" autocomplete="off" aria-label="AI에게 보낼 말">
+          <button type="submit" class="primary" id="chatSend">보내기</button></form>
+        <p class="muted" style="margin:0;font-size:11.5px">AI는 자기 카드만 알고, 당신의 말투를 읽어 베팅에 반영해요. AI도 허세를 부립니다.</p>
+      </section>
+    </div>
+    <aside><h2>진행 기록</h2><div id="log"></div></aside>
+  </div>
+</div>
+
+<div class="overlay" id="start">
+  <form class="box" id="startForm">
+    <h2>공유 홀덤</h2>
+    <p class="muted" style="margin:0">108장(두 팩, 조커 4장)으로 2~4인 승부. 공유카드를 직접 만들고, 다른 모든 플레이어의 칩을 따면 승리합니다.</p>
+    <div class="modes" role="tablist">
+      <button type="button" class="on" data-mode="ai" role="tab" aria-selected="true">AI와 대전</button>
+      <button type="button" data-mode="online" role="tab" aria-selected="false">온라인 대전</button>
+    </div>
+    <div id="paneAI" class="pane">
+      <label for="aiCount">인원 (나 포함)<select id="aiCount"><option value="2">2인 (AI 1명)</option><option value="3">3인 (AI 2명)</option><option value="4">4인 (AI 3명)</option></select></label>
+      <label for="startChips">시작 칩<input id="startChips" type="number" min="2" max="500" value="30"></label>
+      <label id="chatOpt" style="justify-content:flex-start;gap:8px" hidden><input type="checkbox" id="startChat" style="width:auto"> 심리전 모드 — AI와 실시간 대화 (말로도 가능 · AI가 목소리로 대답하고, 내 말투를 읽고 허세도 부림)</label>
+      <p class="muted" style="margin:0;font-size:12px">첫 선플레이어는 무작위, 이후 매 라운드 시계 방향으로 한 자리씩 이동합니다.</p>
+      <button class="primary" type="submit">AI와 게임 시작</button>
+    </div>
+    <div id="paneOnline" class="pane" hidden>
+      <p id="netAvail" class="muted" style="margin:0;font-size:12.5px">연결 확인 중…</p>
+      <div class="netbox" id="hostBox">
+        <b>방 만들기</b>
+        <label for="hostMax">최대 인원<select id="hostMax"><option value="2">2인</option><option value="3">3인</option><option value="4" selected>4인</option></select></label>
+        <label for="hostChips">시작 칩<input id="hostChips" type="number" min="2" max="500" value="30"></label>
+        <label style="justify-content:flex-start;gap:8px"><input type="checkbox" id="hostFill" style="width:auto"> 빈 자리는 AI로 채우기</label>
+        <button type="button" class="primary" id="hostBtn" disabled>방 만들기</button>
+        <button type="button" class="primary" id="hostStart" hidden disabled>게임 시작</button>
+      </div>
+      <div class="netbox" id="joinBox">
+        <b>방 코드로 참가</b>
+        <label for="joinCode">방 코드<input id="joinCode" type="text" maxlength="5" placeholder="예: K7Q2M" autocomplete="off" style="text-transform:uppercase;letter-spacing:.2em"></label>
+        <button type="button" class="primary" id="joinBtn" disabled>참가</button>
+      </div>
+      <p id="netStatus" class="netstatus" aria-live="polite"></p>
+      <p class="muted" style="margin:0;font-size:11.5px">방장의 화면이 딜러 역할을 하고, 각 참가자에게는 그 사람이 봐도 되는 정보만 암호화해서 보냅니다. 방장이 페이지를 닫으면 게임이 끝나요.</p>
+    </div>
+    <button type="button" id="startCancel" hidden>취소하고 하던 게임으로</button>
+    <label style="justify-content:flex-start;gap:8px"><input type="checkbox" id="startHelp" style="width:auto"> 초보자 도우미 켜기 (매 단계 추천과 이유 · 게임 중에도 위 버튼으로 켜고 끔)</label>
+  </form>
+</div>
+
+<dialog id="infoDlg">
+  <div class="rules" id="infoBody"></div>
+  <div class="foot"><button class="primary" type="button" id="infoClose">닫기</button></div>
+</dialog>
+<dialog id="behindDlg">
+  <div class="rules" id="behindBody"></div>
+  <div class="foot"><button class="primary" type="button" id="behindClose">닫기</button></div>
+</dialog>
+<dialog id="deckDlg">
+  <div class="rules" id="deckBody"></div>
+  <div class="foot"><button class="primary" type="button" id="deckClose">닫기</button></div>
+</dialog>
+<dialog id="rulesDlg">
+  <div class="rules">
+    <h2>규칙 요약 (v1.6)</h2>
+    <h3>인원별 구성</h3>
+    <table>
+      <tr><th></th><th>2인</th><th>3인</th><th>4인</th></tr>
+      <tr><td>최초 지급</td><td>5장</td><td>4장</td><td>4장</td></tr>
+      <tr><td>공유카드 제출</td><td>2장씩</td><td>1장씩</td><td>1장씩</td></tr>
+      <tr><td>딜러 공유카드</td><td>1장 (공개)</td><td>2장 (1장 공개)</td><td>1장 (비공개)</td></tr>
+      <tr><td>중간 공개</td><td>상대 카드 최대 1장씩 (후→선)</td><td>딜러 비공개 카드</td><td>딜러 카드</td></tr>
+      <tr><td>재혼합 기준</td><td>30장 초과</td><td>40장 초과</td><td>50장 초과</td></tr>
+    </table>
+    <h3>라운드 진행</h3>
+    <ol>
+      <li>기본 베팅 1칩 → 카드 지급 → 딜러 공유카드.</li>
+      <li>선플레이어부터 시계 방향으로 공유카드 제출 (뒷면 팩은 보임).</li>
+      <li>개인카드 2장 확정, 1장 비공개 폐기 → 선부터 순서대로 교체용 더미 <b>맨 아래</b>.</li>
+      <li>제1차 베팅 (선부터, 체크 가능).</li>
+      <li>제1차 교체 (모두 먼저 확정, 선부터 실행): 더미 <b>맨 위</b> 카드를 받고, 버린 카드는 공개 후 맨 아래로. 받은 카드는 비공개.</li>
+      <li>중간 공개 (인원별, 위 표).</li>
+      <li>제2차 베팅 (선 다음 자리부터, 체크 가능).</li>
+      <li>제2차 교체 (선 다음 자리부터): 버린 카드와 <b>받은 카드 모두 공개</b>. 받은 카드는 앞면으로 남지만 그 사람만 사용.</li>
+      <li>최종 공개: 남은 공유카드 전부 (폴드한 사람이 낸 카드 포함).</li>
+      <li>제3차 베팅 (선 기준 두 번째 다음 자리부터). 2인은 체크 금지, 3·4인은 앞선 두 베팅에서 추가 베팅이 있었을 때만 체크 허용.</li>
+      <li>쇼다운 → 칩 정산 (사이드 팟) → 칩 0인 플레이어 탈락 → 선플레이어 이동.</li>
+    </ol>
+    <h3>교체용 더미 (선입선출)</h3>
+    <ul>
+      <li>절대 섞지 않음. 받을 때는 맨 위, 버릴 때는 맨 아래. 라운드가 끝나도 유지.</li>
+      <li>라운드 종료 시 기준(인원×10+10)을 <b>초과</b>하면 재혼합 예고 → 다음 2라운드 유예 → 예고 때부터 계속 있던 카드만 일반 더미로 돌려보냄 (남은 카드 순서는 유지).</li>
+      <li>기억한 카드로 더미 순서를 추론하는 것은 허용됩니다.</li>
+    </ul>
+    <h3>족보 (높은 순)</h3>
+    <table>
+      <tr><td>조커 더블</td><td>같은 팩 조커 2장 — 최소 1장은 내 개인카드 (나머지는 개인 또는 공유카드)</td></tr>
+      <tr><td>파이브 카드</td><td>같은 숫자 5장</td></tr>
+      <tr><td>로열 스트레이트 플러시 ~ 하이카드</td><td>일반 홀덤과 같음 (A-2-3-4-5 최저 스트레이트)</td></tr>
+      <tr><td>조커 페널티</td><td>개인카드에 조커가 있는데 조커 더블이 아님 — 일반 족보 불인정</td></tr>
+      <tr><td>무효패</td><td>조커를 빼면 유효한 5장을 못 만듦</td></tr>
+    </table>
+    <h3>베팅·정산</h3>
+    <ul>
+      <li>노 리밋. 최소 레이즈 폭 = 직전 인상 폭. 미달 올인은 이미 행동한 사람에게 레이즈 권한을 다시 주지 않음.</li>
+      <li>올인한 사람도 교체·공개 권한 유지. 아무도 받지 않은 초과분은 반환.</li>
+      <li>같은 족보면 숫자·키커 → 같으면 그 종류를 뺀 <b>차순위 족보</b> → 그래도 같으면 <b>개인카드 2장</b>(높은 카드부터, 조커는 2보다 낮음) 순으로 비교. 조커 더블끼리는 일반 족보가 차순위, 조커 페널티는 차순위 없음.</li>
+      <li>칩이 다르면 메인·사이드 팟으로 나눠 각각 판정. 나누어떨어지지 않는 칩은 선부터 시계 방향으로 1칩씩.</li>
+    </ul>
+  </div>
+  <div class="foot"><button class="primary" type="button" id="rulesClose">닫기</button></div>
+</dialog>
+
+<script>
+(()=>{
+'use strict';
+// ───────── 카드 기본 ─────────
+const SUITS=['S','H','D','C'],SYM={S:'♠',H:'♥',D:'♦',C:'♣'},RL={11:'J',12:'Q',13:'K',14:'A'};
+const rl=r=>RL[r]||String(r);
+const FULL=[];
+{let id=0;for(const pack of ['A','B']){for(const s of SUITS)for(let r=2;r<=14;r++)FULL.push({id:id++,r,s,pack});FULL.push({id:id++,r:0,s:'X',pack});FULL.push({id:id++,r:0,s:'Y',pack});}}
+const cs=c=>!c||c.hidden?'<span class="cs">?</span>':c.r===0?`<span class="cs">조커(${c.pack}팩)</span>`:`<span class="cs${c.s==='H'||c.s==='D'?' r':''}">${SYM[c.s]}${rl(c.r)}</span>`;
+const shuffle=a=>{for(let i=a.length-1;i>0;i--){const j=(Math.random()*(i+1))|0;[a[i],a[j]]=[a[j],a[i]];}return a;};
+const sum=a=>a.reduce((x,y)=>x+y,0);
+const range=n=>[...Array(n).keys()];
+const rotFrom=(A,k)=>{k=((k%A.length)+A.length)%A.length;return A.slice(k).concat(A.slice(0,k));};
+
+// ───────── 족보 판정 ─────────
+const CAT=['무효패','조커 페널티','하이카드','원페어','투페어','트리플','스트레이트','플러시','풀하우스','포카드','스트레이트 플러시','로열 스트레이트 플러시','파이브 카드','조커 더블'];
+const B5=759375;
+const COMBOS={};
+for(const n of [5,6,7]){const out=[];const rec=(st,a)=>{if(a.length===5){out.push(a.slice());return;}for(let i=st;i<n;i++){a.push(i);rec(i+1,a);a.pop();}};rec(0,[]);COMBOS[n]=out;}
+function enc(cat,a){let v=cat;for(let k=0;k<5;k++)v=v*15+(a[k]||0);return v;}
+function eval5(c){
+  const r=[c[0].r,c[1].r,c[2].r,c[3].r,c[4].r].sort((a,b)=>b-a);
+  const s=c[0].s,fl=c[1].s===s&&c[2].s===s&&c[3].s===s&&c[4].s===s;
+  const g=[];for(let i=0;i<5;){let j=i;while(j<5&&r[j]===r[i])j++;g.push([r[i],j-i]);i=j;}
+  g.sort((a,b)=>b[1]-a[1]||b[0]-a[0]);
+  let sh=0;if(g.length===5){if(r[0]-r[4]===4)sh=r[0];else if(r[0]===14&&r[1]===5)sh=5;}
+  if(g[0][1]===5)return enc(12,[g[0][0]]);
+  if(sh&&fl)return sh===14?enc(11,[]):enc(10,[sh]);
+  if(g[0][1]===4)return enc(9,[g[0][0],g[1][0]]);
+  if(g[0][1]===3&&g[1][1]===2)return enc(8,[g[0][0],g[1][0]]);
+  if(fl)return enc(7,r);
+  if(sh)return enc(6,[sh]);
+  const ks=g.map(x=>x[0]);
+  if(g[0][1]===3)return enc(5,ks);
+  if(g[0][1]===2&&g[1][1]===2)return enc(4,ks);
+  if(g[0][1]===2)return enc(3,ks);
+  return enc(2,r);
+}
+// 제28~30조: 조커 더블(개인 조커 + 같은 팩 조커가 개인/공유에) > … > 조커 페널티 > 무효패
+// 일반 족보: 최고 족보와, 그 종류를 뺀 나머지 중 최고(차순위 족보, 제31조②)
+function bestNormal(cards){
+  if(cards.length<5)return null;
+  const byCat=[];
+  for(const cb of COMBOS[cards.length]){const f=[cards[cb[0]],cards[cb[1]],cards[cb[2]],cards[cb[3]],cards[cb[4]]];const v=eval5(f),c=Math.floor(v/B5);if(!byCat[c]||v>byCat[c].v)byCat[c]={v,cat:c,best:f};}
+  let top=null,sec=null;
+  for(let c=byCat.length-1;c>=0;c--)if(byCat[c]){if(!top)top=byCat[c];else{sec=byCat[c];break;}}
+  return{top,sec};
+}
+// 개인카드 비교용 숫자 (제31조⑥⑦: 높은 카드부터, 조커는 2보다 낮게)
+const privRanks=priv=>priv.map(c=>c.r===0?1:c.r).sort((a,b)=>b-a);
+function evalHand(priv,comm,lite){
+  const pj=priv.filter(c=>c.r===0),pr=privRanks(priv);
+  const normal=()=>{const b=bestNormal(priv.concat(comm).filter(c=>c&&c.r>0));return b?b.top:null;};
+  if(pj.length){
+    let jd=null;
+    if(pj.length===2&&pj[0].pack===pj[1].pack)jd={best:pj.slice(),src:'priv'};
+    else{const cj=comm.filter(c=>c&&c.r===0);for(const j of pj){const m=cj.find(x=>x.pack===j.pack);if(m){jd={best:[j,m],src:'comm'};break;}}}
+    if(jd)return{v:enc(13,[]),cat:13,...jd,pr,sec:lite?null:normal()}; // ⑧ 조커 더블끼리는 일반 족보가 차순위
+    return{v:enc(1,[]),cat:1,best:pj,pr,sec:null}; // ⑨ 조커 페널티는 차순위 족보 없음
+  }
+  const b=bestNormal(priv.concat(comm).filter(c=>c&&c.r>0));
+  if(!b)return{v:0,cat:0,best:[],pr,sec:null};
+  return{v:b.top.v,cat:b.top.cat,best:b.top.best,pr,sec:b.sec};
+}
+// 두 패 비교: 족보 → 차순위 족보 → 개인카드 2장 (제31조). 양수면 a가 높음
+function cmpH(a,b){
+  if(a.v!==b.v)return a.v-b.v;
+  const sa=a.sec?a.sec.v:-1,sb=b.sec?b.sec.v:-1;
+  if(sa!==sb)return sa-sb;
+  for(let k=0;k<2;k++)if((a.pr[k]||0)!==(b.pr[k]||0))return(a.pr[k]||0)-(b.pr[k]||0);
+  return 0;
+}
+function evalAny(priv,comm){
+  if(priv.some(c=>c.r===0))return evalHand(priv,comm);
+  const cards=priv.concat(comm).filter(c=>c&&c.r>0);
+  if(cards.length>=5)return evalHand(priv,comm);
+  const r=cards.map(c=>c.r).sort((a,b)=>b-a),g=[];
+  for(let i=0;i<r.length;){let j=i;while(j<r.length&&r[j]===r[i])j++;g.push([r[i],j-i]);i=j;}
+  g.sort((a,b)=>b[1]-a[1]||b[0]-a[0]);
+  const ks=g.map(x=>x[0]),n0=g[0]?g[0][1]:0,n1=g[1]?g[1][1]:0;
+  const cat=n0>=4?9:n0===3&&n1===2?8:n0===3?5:n0===2&&n1===2?4:n0===2?3:2;
+  return{v:enc(cat,cat===2?r:ks),cat,best:cards,partial:true};
+}
+function digits(v){const d=[];for(let k=0;k<5;k++){d.unshift(v%15);v=Math.floor(v/15);}return d;}
+const KK=a=>a.filter(x=>x>0).map(rl).join('·');
+function describe(h){
+  const d=digits(h.v),R=rl,su=h.best[0]?SYM[h.best[0].s]:'';
+  const kick=a=>{const s=KK(a);return s?`키커 ${s}`:'';};
+  switch(h.cat){
+    case 13:return{t:'조커 더블',s:h.src==='comm'?`개인카드 조커 + 공유카드의 같은 ${h.best[0].pack}팩 조커 — 최강 족보`:`개인카드에 ${h.best[0].pack}팩 조커 2장 — 최강 족보`};
+    case 1:return{t:'조커 페널티',s:h.best.length===2?'서로 다른 팩 조커 2장 — 조커 더블 불성립, 일반 족보 불인정':'개인카드 조커와 같은 팩 조커가 없음 — 일반 족보 불인정'};
+    case 0:return{t:'무효패',s:'조커를 빼면 유효한 카드 5장을 만들 수 없음'};
+    case 12:return{t:`파이브 카드 (${R(d[0])})`,s:`${R(d[0])} 5장`};
+    case 11:return{t:`로열 스트레이트 플러시 (${su})`,s:`${su} 10-J-Q-K-A`};
+    case 10:return{t:`스트레이트 플러시 (${R(d[0])} 하이)`,s:`${su} ${d[0]===5?'A-2-3-4-5':`${R(d[0]-4)}~${R(d[0])}`}`};
+    case 9:return{t:`포카드 (${R(d[0])})`,s:kick([d[1]])};
+    case 8:return{t:`풀하우스 (${R(d[0])} 트리플 + ${R(d[1])} 페어)`,s:''};
+    case 7:return{t:`플러시 (${su} ${R(d[0])} 하이)`,s:`${KK(d)}`};
+    case 6:return{t:`스트레이트 (${R(d[0])} 하이)`,s:d[0]===5?'A-2-3-4-5 (가장 낮은 스트레이트)':`${R(d[0]-4)}~${R(d[0])}`};
+    case 5:return{t:`트리플 (${R(d[0])})`,s:kick(d.slice(1))};
+    case 4:return{t:`투페어 (${R(d[0])}·${R(d[1])})`,s:kick([d[2]])};
+    case 3:return{t:`원페어 (${R(d[0])})`,s:kick(d.slice(1))};
+    default:return{t:`하이카드 (${R(d[0])})`,s:d.slice(1).some(x=>x)?`다음 ${KK(d.slice(1))}`:''};
+  }
+}
+const LBL={12:['숫자'],10:['최고 카드'],9:['포카드 숫자','키커'],8:['트리플 숫자','페어 숫자'],7:['가장 높은 카드','2번째 카드','3번째 카드','4번째 카드','5번째 카드'],6:['최고 카드'],5:['트리플 숫자','1번째 키커','2번째 키커'],4:['높은 페어','낮은 페어','키커'],3:['페어 숫자','1번째 키커','2번째 키커','3번째 키커'],2:['가장 높은 카드','2번째 카드','3번째 카드','4번째 카드','5번째 카드']};
+const prTxt=pr=>pr.map(x=>x===1?'조커':rl(x)).join('·');
+function reason(h0,h1,a,b){
+  if(h0.cat!==h1.cat){const[hi,lo]=h0.cat>h1.cat?[h0,h1]:[h1,h0];return`족보 순위: ${CAT[hi.cat]} > ${CAT[lo.cat]}`;}
+  const x=digits(h0.v),y=digits(h1.v);
+  for(let k=0;k<5;k++)if(x[k]!==y[k])return`둘 다 ${CAT[h0.cat]} → ${(LBL[h0.cat]||[])[k]||'카드'} 비교: ${NAME(a)} ${rl(x[k])} vs ${NAME(b)} ${rl(y[k])}`;
+  const same=`둘 다 ${describe(h0).t}${[2,3,4,5,7,9].includes(h0.cat)?' (키커까지 같음)':''}`;
+  const s0=h0.sec,s1=h1.sec;
+  if(s0||s1){
+    if(!s0||!s1)return`${same} → 차순위 족보: ${NAME(s0?a:b)}만 ${describe(s0||s1).t} 구성 → ${NAME(s0?a:b)} 승`;
+    if(s0.v!==s1.v){
+      if(s0.cat!==s1.cat)return`${same} → 차순위 족보 비교: ${NAME(a)} ${describe(s0).t} vs ${NAME(b)} ${describe(s1).t}`;
+      const x2=digits(s0.v),y2=digits(s1.v),k=x2.findIndex((d,i)=>d!==y2[i]);
+      return`${same} → 차순위 족보 둘 다 ${CAT[s0.cat]} → ${(LBL[s0.cat]||[])[k]||'카드'} 비교: ${NAME(a)} ${rl(x2[k])} vs ${NAME(b)} ${rl(y2[k])}`;
+    }
+  }
+  const lead=s0&&s1?`${same}, 차순위 족보(${describe(s0).t})도 같음`:`${same}${h0.cat<=1?' (차순위 족보 없음)':', 차순위 족보도 없음'}`;
+  if(cmpH(h0,h1)!==0)return`${lead} → 개인카드 비교: ${NAME(a)} ${prTxt(h0.pr)} vs ${NAME(b)} ${prTxt(h1.pr)}`;
+  return`${lead}, 개인카드(${prTxt(h0.pr)})까지 같아 무승부`;
+}
+function coreIds(h){
+  if(!h.best.length)return new Set();
+  const cnt={};h.best.forEach(c=>{cnt[c.r]=(cnt[c.r]||0)+1;});
+  if([3,4,5,8,9,12].includes(h.cat))return new Set(h.best.filter(c=>cnt[c.r]>=2).map(c=>c.id));
+  if(h.cat===2){const top=Math.max(...h.best.map(c=>c.r));return new Set([h.best.find(c=>c.r===top).id]);}
+  return new Set(h.best.map(c=>c.id));
+}
+function orderBest(h){
+  const cnt={};h.best.forEach(c=>{cnt[c.r]=(cnt[c.r]||0)+1;});
+  const wheel=(h.cat===6||h.cat===10)&&digits(h.v)[0]===5;
+  const val=c=>wheel&&c.r===14?1:c.r;
+  return h.best.slice().sort((a,b)=>cnt[b.r]-cnt[a.r]||val(b)-val(a));
+}
+
+// ───────── 상태 ─────────
+// 자리 번호 0..n-1 = 시계 방향. 이 화면의 플레이어는 항상 0번(온라인 참가자 화면은 회전된 보기).
+const NAME=i=>`⟦${i}⟧`;
+const AINAMES=['AI 알파','AI 베타','AI 감마'];
+let G=null,TOKEN=0,SEQ=0,localRes=null,remoteRes={};
+const $=s=>document.querySelector(s);
+const sleep=ms=>{const t=TOKEN;return new Promise((res,rej)=>setTimeout(()=>t===TOKEN?res():rej('abort'),ms));};
+const liveList=()=>G.A.filter(p=>!G.folded[p]);
+const remoteSeats=()=>G.seats?G.seats.map((s,i)=>s.ctl==='remote'?i:-1).filter(i=>i>=0):[];
+function rotActive(start){const o=[];for(let k=0;k<G.n;k++){const p=(start+k)%G.n;if(!G.out[p])o.push(p);}return o;}
+function nextActive(p){for(let k=1;k<=G.n;k++){const q=(p+k)%G.n;if(!G.out[q])return q;}return p;}
+function log(html,cls='',only){G.logN++;G.log.push({html,cls,only,i:G.logN});if(G.log.length>400)G.log.shift();}
+function put(p,n){n=Math.min(n,G.stack[p]);G.stack[p]-=n;G.commit[p]+=n;G.bet[p]+=n;return n;}
+function waitingText(){const w=Object.keys(remoteRes).map(Number);return w.length?`${w.map(NAME).join(', ')} 기다리는 중…`:'진행 중…';}
+function waitMsg(msg){if(!localRes)G.ui={phase:'wait',sel:[],msg};for(const p of remoteSeats())if(!remoteRes[p])G.rui[p]={phase:'wait',msg};render();}
+function askLocal(phase,data={}){G.ui={phase,sel:[],seq:++SEQ,...data};render();return new Promise(r=>{localRes={r};});}
+function answer(v){
+  if(G&&G.mode==='guest'){netSendAct(v);return;}
+  if(!localRes)return;const r=localRes.r;localRes=null;G.ui={phase:'wait',sel:[],msg:waitingText()};render();r(v);}
+function askRemote(p,phase,data={}){const seq=++SEQ;G.rui[p]={phase,...data,seq};render();return new Promise(r=>{remoteRes[p]={r,seq,phase,data};});}
+async function choose(p,phase,data={}){
+  const c=G.seats[p].ctl;
+  if(phase==='bet')G.turn=p;
+  if(c==='local')return askLocal(phase,data);
+  if(c==='remote'){if(!localRes)G.ui={phase:'wait',sel:[],msg:`${NAME(p)}의 차례…`};return askRemote(p,phase,data);}
+  if(!localRes)G.ui={phase:'wait',sel:[],msg:`${NAME(p)}가 생각하는 중…`};
+  for(const q of remoteSeats())if(!remoteRes[q])G.rui[q]={phase:'wait',msg:`${NAME(p)}가 생각하는 중…`};
+  render();await sleep(phase==='bet'?650:phase==='next'?0:380);
+  return aiDecide(p,phase,data);
+}
+
+function newGame(cfg){
+  TOKEN++;localRes=null;remoteRes={};
+  const n=cfg.seats.length;
+  G={gid:Math.random().toString(36).slice(2,8),mode:cfg.mode,N:cfg.N,n,seats:cfg.seats.map(s=>({...s})),names:cfg.seats.map(s=>s.name),
+    out:Array(n).fill(false),stack:Array(n).fill(cfg.N),first:(Math.random()*n)|0,round:0,deck:shuffle(FULL.slice()),pile:[],
+    resh:{announced:false,left:0,active:false},A:[],m:n,hand:range(n).map(()=>[]),comm:[],commit:Array(n).fill(0),bet:Array(n).fill(0),
+    folded:Array(n).fill(false),say:Array(n).fill(''),showdown:null,publicOut:[],lastMsg:'',hist:[],
+    rinfo:{discard:[],repl:[],repl2:[]},pub:new Set(),behind:[],log:[],logN:0,ui:{phase:'wait',sel:[]},rui:{},stage:0,
+    anyBet:false,check3:null,aiPlan:{},turn:-1,chat:!!cfg.chat,read:{},chatLog:[],chatOk:false,quipRound:0};
+  updHeader();
+  log(`새 게임 — ${n}인 · 각자 ${cfg.N}칩. 첫 선플레이어(무작위): <b>${NAME(G.first)}</b>`,'sys');
+  if(G.chat)G.chatLog.push({who:-1,text:'심리전 모드 — AI에게 말을 걸어 보세요. AI는 당신의 말투를 읽고, 자기도 허세를 부립니다.',round:0});
+  gameLoop().catch(e=>{if(e!=='abort')console.error(e);});
+}
+async function gameLoop(){
+  while(true){
+    await playRound();
+    if(await afterRound())return;
+    finishRound();
+  }
+}
+
+// ───────── 라운드 ─────────
+async function playRound(){
+  G.round++;G.A=rotActive(G.first);const A=G.A,m=A.length,f=A[0];G.m=m;
+  G.resh.active=G.resh.announced&&G.resh.left>0;
+  G.hand=range(G.n).map(()=>[]);G.comm=[];G.commit.fill(0);G.bet.fill(0);G.folded=range(G.n).map(p=>!A.includes(p));G.say.fill('');
+  G.showdown=null;G.publicOut=[];G.rinfo={discard:[],repl:[],repl2:[]};G.pub=new Set();G.anyBet=false;G.check3=null;G.aiPlan={};G.lastMsg='';G.turn=-1;
+  G.behind.push({round:G.round,items:[],done:false,result:''});
+  if(G.read)for(const k in G.read)G.read[k]*=.5;
+  shuffle(G.deck);
+  log(`<b>라운드 ${G.round}</b> · ${m}인 — 순서: ${A.map(NAME).join(' → ')}${G.resh.active?` · <b>재혼합 유예기간</b> (남은 ${G.resh.left}라운드)`:''}`,'round');
+  for(const p of A)put(p,1);G.bet.fill(0);
+  const ai=A.filter(p=>G.stack[p]===0);
+  log(`기본 베팅: 각자 1칩${ai.length?` (${ai.map(NAME).join(', ')} 올인 상태로 참여)`:''}`);
+  const deal={2:5,3:4,4:4}[m],sub={2:2,3:1,4:1}[m];
+  for(const p of A)G.hand[p]=G.deck.splice(0,deal);
+  if(m===2)G.comm.push({card:G.deck.shift(),owner:-1,revealed:true});
+  else if(m===3){G.comm.push({card:G.deck.shift(),owner:-1,revealed:true});G.comm.push({card:G.deck.shift(),owner:-1,revealed:false});}
+  else G.comm.push({card:G.deck.shift(),owner:-1,revealed:false});
+  log(`딜러 공유카드: ${G.comm.map((e,i)=>`제${i+1} ${e.revealed?cs(e.card):'비공개'}`).join(' · ')}`);
+  G.stage=0;waitMsg('카드를 나눠주는 중…');await sleep(500);
+
+  // 공유카드 제출 (선부터 시계 방향)
+  G.stage=1;
+  for(const p of A){
+    const slots=range(sub).map(k=>G.comm.length+k);
+    const idx=await choose(p,'community',{k:sub,slots});
+    const chosen=idx.map(i=>G.hand[p][i]),ids=new Set(chosen.map(c=>c.id));
+    G.hand[p]=G.hand[p].filter(c=>!ids.has(c.id));
+    chosen.forEach(c=>G.comm.push({card:c,owner:p,revealed:false}));
+    log(`${NAME(p)}: 제${slots.map(s=>s+1).join('·')}공유카드 제출 (뒷면 ${chosen.map(c=>c.pack).join('·')}팩)`);
+    render();
+  }
+  // 개인카드 확정 + 최초 폐기 (동시에 고르고, 선부터 순서대로 더미 맨 아래)
+  G.stage=2;
+  const ds=await Promise.all(A.map(p=>choose(p,'discard')));
+  A.forEach((p,i)=>{const d=G.hand[p].splice(ds[i],1)[0];G.pile.push({card:d,grace:G.resh.active,seen:[p]});G.rinfo.discard[p]=d;G.hist.push({round:G.round,kind:'discard',p,card:d});});
+  log(`모두 개인카드 확정 — 비공개 폐기 카드가 교체용 더미 맨 아래에 순서대로 (${A.map(NAME).join(' → ')})`);
+  G.stage=3;let r=await betting(1,f);if(r.win!==undefined)return endFold(r.win);
+  G.stage=4;await doReplace(1,A);
+  // 중간 공개
+  G.stage=5;
+  if(m===2){
+    const s=A[1];
+    for(const p of [s,f]){
+      const o=p===f?s:f,slots=G.comm.map((e,i)=>e.owner===o&&!e.revealed?i:-1).filter(i=>i>=0);
+      if(!slots.length)continue;
+      const pick=await choose(p,'reveal',{slots});
+      if(!slots.includes(pick)){log(`${NAME(p)}: 공개 권한 행사 안 함`);continue;}
+      G.comm[pick].revealed=true;log(`${NAME(p)}: 제${pick+1}공유카드 공개 → ${cs(G.comm[pick].card)}`);render();await sleep(400);
+    }
+  }else{
+    const i=m===3?1:0;G.comm[i].revealed=true;
+    log(`딜러 공유카드 공개 → 제${i+1} ${cs(G.comm[i].card)}`,'sys');waitMsg('딜러 공유카드를 공개합니다…');await sleep(650);
+  }
+  G.stage=6;r=await betting(2,A[1%m]);if(r.win!==undefined)return endFold(r.win);
+  G.stage=7;await doReplace(2,rotFrom(A,1));
+  G.stage=8;
+  const hid=G.comm.map((e,i)=>!e.revealed?i:-1).filter(i=>i>=0);hid.forEach(i=>{G.comm[i].revealed=true;});
+  log(hid.length?`최종 공유카드 공개: ${hid.map(i=>`제${i+1} ${cs(G.comm[i].card)}`).join(' · ')}`:'최종 공유카드 공개: 이미 모두 공개됨','sys');
+  waitMsg('남은 공유카드를 모두 공개합니다…');await sleep(700);
+  G.stage=9;G.check3=m===2?false:G.anyBet;
+  log(`제3차 베팅 — 체크 ${G.check3?'허용':'금지'} (${m===2?'2인 경기':G.anyBet?'앞선 베팅에서 추가 베팅 있음':'앞선 두 베팅 모두 추가 베팅 없음'})`,'sys');
+  r=await betting(3,A[2%m]);if(r.win!==undefined)return endFold(r.win);
+  return showdown();
+}
+// 개인카드 교체: 모두 먼저 확정 → order 순서로 맨 위 카드 지급, 버린 카드는 맨 아래 (제19~21조)
+async function doReplace(n,order){
+  const ph=n===1?'replace':'replace2',key=n===1?'repl':'repl2';
+  const el=order.filter(p=>!G.folded[p]);
+  const chs=await Promise.all(el.map(p=>choose(p,ph,{order:el})));
+  for(let i=0;i<el.length;i++){
+    const p=el[i],ch=chs[i];
+    if(!(ch>=0)){G.rinfo[key][p]='keep';log(`${NAME(p)}: 제${n}차 교체 — 유지`);G.say[p]='유지';render();await sleep(300);continue;}
+    if(!G.pile.length){G.rinfo[key][p]='keep';log(`${NAME(p)}: 교체용 더미가 비어 교체할 수 없음`,'sys');continue;}
+    const nc=G.pile.shift().card,old=G.hand[p][ch];G.hand[p][ch]=nc;
+    G.pile.push({card:old,grace:G.resh.active,seen:'all'});G.publicOut.push(old);
+    G.rinfo[key][p]={old,nc};G.hist.push({round:G.round,kind:key,p,card:old,got:nc});
+    if(n===1){log(`${NAME(p)}: 제1차 교체 — 더미 맨 위 카드를 받고 ${cs(old)} 공개 폐기`);log(`↳ 내가 받은 카드: ${cs(nc)} <span class="muted">(나만 보임)</span>`,'',p);}
+    else{G.pub.add(nc.id);log(`${NAME(p)}: 제2차 교체 — ${cs(old)} 폐기 → ${cs(nc)} 받음 <span class="muted">(둘 다 공개)</span>`);}
+    G.say[p]=`${n}차 교체`;render();await sleep(450);
+  }
+}
+async function betting(street,start){
+  G.bet.fill(0);const title=`제${street}차 베팅`,A=G.A;
+  const canAct=p=>!G.folded[p]&&G.stack[p]>0,chk=street<3?true:G.check3;
+  if(A.filter(canAct).length<=1){log(`${title} 생략 (베팅 가능한 플레이어 1명 이하)`,'sys');return{};}
+  const order=rotFrom(A,A.indexOf(start));
+  let cur=0,lastInc=1,pos=0,a=null;const acted={},faced={};
+  const say=(p,t)=>{G.say[p]=t;log(`${NAME(p)}: ${t}`);
+    if(G.seats[p]&&G.seats[p].ctl==='ai'&&a&&a.why)behind(p,`${title} — ${t}`,`${a.why}<p class="why">${knownTxt(a.known)} · 승률은 모의 대결로 추정</p>`);
+    if(G.chat&&G.seats[p]&&G.seats[p].ctl==='ai'&&/^(레이즈|올인|베트)/.test(t)&&a&&a.add>=Math.max(3,sum(G.commit)*.4))maybeQuip(p,`${title}에서 "${t}"`);};
+  for(let guard=0;guard<300;guard++){
+    let p=-1;
+    for(let k=0;k<order.length;k++){const q=order[(pos+k)%order.length];if(canAct(q)&&(!acted[q]||G.bet[q]<cur)){p=q;pos=(pos+k)%order.length;break;}}
+    if(p<0)break;
+    const toCall=Math.max(0,cur-G.bet[p]),others=A.filter(q=>q!==p&&canAct(q));
+    const canRaise=others.length>0&&G.stack[p]>toCall&&(!acted[p]||cur-faced[p]>=lastInc);
+    const ctx={street,toCall,canCheck:chk&&toCall===0,canRaise,stack:G.stack[p],minAdd:toCall===0?1:toCall+lastInc,
+      pot:sum(G.commit),myCommit:G.commit[p],maxCommit:Math.max(...G.commit),live:liveList().length};
+    a=normAct(await choose(p,'bet',{ctx}),ctx);
+    pos=(pos+1)%order.length;
+    if(a.type==='fold'){G.folded[p]=true;say(p,'폴드');render();const L=liveList();if(L.length===1){G.turn=-1;return{win:L[0]};}continue;}
+    if(a.type==='check'){acted[p]=true;faced[p]=cur;say(p,'체크');continue;}
+    if(a.type==='call'){const amt=put(p,toCall);acted[p]=true;faced[p]=cur;say(p,`콜 +${amt}${G.stack[p]===0?' (올인)':''} → 총 ${G.commit[p]}`);continue;}
+    const add=a.add,nb=G.bet[p]+add;
+    if(nb<=cur){const amt=put(p,add);acted[p]=true;faced[p]=cur;say(p,`콜 +${amt} (올인) → 총 ${G.commit[p]}`);continue;}
+    const inc=nb-cur;if(inc>=lastInc)lastInc=inc;
+    put(p,add);cur=nb;acted[p]=true;faced[p]=cur;
+    say(p,`${G.stack[p]===0?'올인':toCall>0?'레이즈':'베트'} +${add} → 총 ${G.commit[p]}`);
+  }
+  G.turn=-1;refund();
+  if(street<3&&G.bet.some(x=>x>0))G.anyBet=true;
+  render();return{};
+}
+function normAct(a,c){
+  if(!a||typeof a!=='object')return{type:'fold'};
+  const keep={why:a.why,eq:a.eq,known:a.known};let t=a.type;
+  if(t==='bet'||t==='raise'||t==='allin'){
+    if(!c.canRaise)t=c.toCall>0?'call':'check';
+    else{let add=t==='allin'?c.stack:Math.floor(+a.add||0);if(add<c.stack)add=Math.max(add,c.minAdd);add=Math.min(add,c.stack);
+      return{...keep,type:add>=c.stack?'allin':t,add};}
+  }
+  if(t==='check'&&c.toCall>0)t='call';
+  if(t==='check'&&!c.canCheck&&c.canRaise)return{...keep,type:'bet',add:Math.min(1,c.stack)};
+  if(!['check','call','fold'].includes(t))t='fold';
+  return{...keep,type:t};
+}
+// 아무도 받지 않은 초과 베팅 반환 (제33조⑤)
+function refund(){
+  const A=G.A,s=A.map(p=>G.commit[p]).sort((x,y)=>y-x),top=s[0],sec=s[1]||0;
+  if(top>sec){const p=A.find(q=>G.commit[q]===top),d=top-sec;G.stack[p]+=d;G.commit[p]-=d;G.bet[p]=Math.max(0,G.bet[p]-d);log(`${NAME(p)}에게 아무도 받지 않은 초과분 ${d}칩 반환`,'sys');}
+}
+async function endFold(w){
+  const total=sum(G.commit);G.stack[w]+=total;
+  G.lastMsg=`다른 플레이어가 모두 폴드 — ${NAME(w)}가 팟 ${total}칩 획득`;
+  G.stage=10;log(G.lastMsg,'win');G.won=range(G.n).map(p=>p===w?total:0);
+  if(G.chat&&w!==0)maybeQuip(w,'다른 플레이어를 모두 폴드시키고 팟을 가져갔다');
+}
+function showdown(){
+  refund();G.comm.forEach(e=>{e.revealed=true;});
+  const comm=G.comm.map(e=>e.card),L=liveList(),A=G.A,h=[];
+  for(const p of L)h[p]=evalHand(G.hand[p],comm);
+  // 메인/사이드 팟 (제34조)
+  const levels=[...new Set(A.map(p=>G.commit[p]).filter(x=>x>0))].sort((x,y)=>x-y);
+  let prev=0;const pots=[];
+  for(const lv of levels){
+    let amt=0;for(const p of A)amt+=Math.max(0,Math.min(G.commit[p],lv)-prev);
+    const el=L.filter(p=>G.commit[p]>=lv);prev=lv;
+    if(!el.length){if(pots.length)pots[pots.length-1].amt+=amt;else pots.push({amt,el:L.slice()});continue;}
+    const last=pots[pots.length-1];
+    if(last&&last.el.join()===el.join())last.amt+=amt;else pots.push({amt,el});
+  }
+  const won=Array(G.n).fill(0);
+  for(const pt of pots){
+    const top=pt.el.reduce((x,p)=>!x||cmpH(h[p],x)>0?h[p]:x,null),W=A.filter(p=>pt.el.includes(p)&&cmpH(h[p],top)===0);
+    const sh=Math.floor(pt.amt/W.length);let rem=pt.amt-sh*W.length;
+    W.forEach(p=>{won[p]+=sh+(rem>0?1:0);rem--;});pt.win=W;
+  }
+  A.forEach(p=>{G.stack[p]+=won[p];});G.won=won;
+  const pm=pots.map((pt,i)=>`${pots.length>1?(i===0?'메인 팟':`사이드 팟${pots.length>2?' '+i:''}`):'팟'} ${pt.amt}칩 → ${pt.win.map(NAME).join('·')}${pt.win.length>1?' (분배)':''}`).join(' · ');
+  const desc=[];L.forEach(p=>{desc[p]=describe(h[p]);});
+  const msg=pm;
+  G.showdown=buildSd(h,L,pots.map(pt=>({amt:pt.amt,win:pt.win})),won,msg);
+  G.lastMsg=`쇼다운 · ${L.map(p=>`${NAME(p)} <b>${desc[p].t}</b>`).join(' · ')} → ${pm}`;
+  G.stage=10;log(G.lastMsg,'win');if(G.showdown.why)log(G.showdown.why,'sys');
+  if(G.chat){const w=A.find(p=>p!==0&&won[p]>0&&!won[0]);if(w!==undefined)maybeQuip(w,`쇼다운에서 ${desc[w].t}(으)로 이겼다`);}
+}
+// 쇼다운 표시용 정보 (방장·참가자 공통)
+function buildSd(h,L,pots,won,msg){
+  const desc=[],used=[],core=[];L.forEach(p=>{desc[p]=describe(h[p]);used[p]=new Set(h[p].best.map(c=>c.id));core[p]=coreIds(h[p]);});
+  const byV=L.slice().sort((x,y)=>cmpH(h[y],h[x]));
+  let focus=-1,why='';
+  if(L.includes(0)){const opp=byV.filter(p=>p!==0);focus=opp.length?(won.some((w,p)=>p!==0&&w>0&&L.includes(p))?opp.find(p=>won[p]>0):opp[0]):-1;if(focus>=0)why=reason(h[0],h[focus],0,focus);}
+  else if(byV.length>1){focus=byV[0];why=reason(h[byV[0]],h[byV[1]],byV[0],byV[1]);}
+  return{h,L,pots,won,msg,desc,used,core,focus,why};
+}
+async function afterRound(){
+  const cur=G.behind[G.behind.length-1];
+  if(cur){cur.done=true;cur.result=G.lastMsg;}
+  G.commit.fill(0);
+  const outNow=G.A.filter(p=>G.stack[p]===0);
+  outNow.forEach(p=>{G.out[p]=true;log(`${NAME(p)} 탈락 (칩 0)`,'win');});
+  const alive=range(G.n).filter(p=>!G.out[p]);
+  if(alive.length<=1||(G.mode==='ai'&&G.out[0])){
+    const w=alive.length===1?alive[0]:-1;
+    log(w>=0?`<b>게임 종료 — ${NAME(w)}의 최종 승리</b> (${G.round}라운드)`:`<b>당신은 탈락했습니다</b> (${G.round}라운드)`,'win');
+    const pr=askLocal('over',{winner:w});
+    for(const p of remoteSeats())G.rui[p]={phase:'over',winner:w,seq:++SEQ};
+    render();await pr;return true;
+  }
+  await Promise.all([askLocal('next'),...remoteSeats().filter(p=>!G.out[p]).map(p=>askRemote(p,'next'))]);
+  return false;
+}
+function finishRound(){
+  for(let p=0;p<G.n;p++){G.deck.push(...G.hand[p]);G.hand[p]=[];}
+  G.comm.forEach(e=>G.deck.push(e.card));G.comm=[];
+  G.showdown=null;G.say.fill('');G.pub=new Set();G.won=null;
+  const thr=10*G.m+10;
+  if(G.resh.announced){
+    G.resh.left--;
+    if(G.resh.left<=0){
+      const old=G.pile.filter(e=>!e.grace);
+      G.pile=G.pile.filter(e=>e.grace).map(e=>({...e,grace:false}));
+      G.deck.push(...old.map(e=>e.card));
+      G.resh.announced=false;G.hist.push({round:G.round,kind:'resh',n:old.length});
+      log(`교체용 더미 재혼합 — 예고 때부터 있던 카드 ${old.length}장을 일반 더미로 (남은 ${G.pile.length}장은 순서 유지)`,'sys');
+    }
+  }
+  if(!G.resh.announced&&G.pile.length>thr){G.resh.announced=true;G.resh.left=2;log(`교체용 더미 ${G.pile.length}장 — 기준 ${thr}장 초과, 재혼합 예고 (다음 2라운드 유예)`,'sys');}
+  shuffle(G.deck);
+  G.first=nextActive(G.first);
+}
+
+// ───────── AI ─────────
+// p 자리가 정당하게 아는 정보만 모은다 (방장 엔진·참가자 보기 공통)
+function knownFor(p){
+  const ids=new Set();(G.hand[p]||[]).forEach(c=>{if(c&&c.id>=0)ids.add(c.id);});
+  const d=G.rinfo.discard[p];if(d)ids.add(d.id);
+  G.publicOut.forEach(c=>ids.add(c.id));
+  const commKnown=range(5).map(i=>{const e=G.comm[i];if(!e)return null;if(e.owner===p||e.revealed){ids.add(e.card.id);return e.card;}return null;});
+  const opps=G.A.filter(q=>q!==p&&!G.folded[q]).map(q=>(G.hand[q]||[]).filter(c=>G.pub.has(c.id)));
+  opps.flat().forEach(c=>ids.add(c.id));
+  const pk=G.pile.map(e=>e.card&&(e.seen==='all'||(Array.isArray(e.seen)&&e.seen.includes(p)))?e.card:null);
+  pk.forEach(c=>{if(c)ids.add(c.id);});
+  return{commKnown,opps,pk,pool:FULL.filter(c=>!ids.has(c.id))};
+}
+function knownTxt(k){return k?`아는 공유카드: ${k.map((c,i)=>c?`제${i+1} ${cs(c)}`:`제${i+1} ?`).join(' · ')}`:'';}
+function oppPriv(draw,fixed){
+  if(fixed&&fixed.length>=2)return fixed.slice(0,2);
+  if(fixed&&fixed.length===1){const x=draw(true),y=draw(true);return[fixed[0],x.r===fixed[0].r||(x.r>=y.r&&y.r!==fixed[0].r)?x:y];}
+  const a=[draw(true),draw(true),draw(true)];
+  if(a[0].r===a[1].r)return[a[0],a[1]];if(a[0].r===a[2].r)return[a[0],a[2]];if(a[1].r===a[2].r)return[a[1],a[2]];
+  a.sort((x,y)=>y.r-x.r);return[a[0],a[1]];
+}
+// 몬테카를로: 모르는 카드를 무작위로 채워 모든 상대를 이길 확률
+function sim(myPriv,commKnown,pool,n,repIdx=-1,opps=[[]],repCand=null){
+  const N=pool.length,used=new Uint8Array(N),touched=[];let sc=0;
+  const draw=noJ=>{
+    for(let t=0;t<300;t++){const k=(Math.random()*N)|0;if(used[k]||(noJ&&pool[k].r===0))continue;used[k]=1;touched.push(k);return pool[k];}
+    for(let k=0;k<N;k++)if(!used[k]&&!(noJ&&pool[k].r===0)){used[k]=1;touched.push(k);return pool[k];}
+    return pool[0];
+  };
+  for(let i=0;i<n;i++){
+    let mp=myPriv;
+    if(repIdx>=0){mp=myPriv.slice();const c=repCand&&repCand.length?repCand[(Math.random()*repCand.length)|0]:null;mp[repIdx]=c||draw(false);}
+    const comm=commKnown.map(c=>c||draw(false));
+    const a=evalHand(mp,comm);let best=null,ties=0;
+    for(const f of opps){const o=evalHand(oppPriv(draw,f),comm),c=best?cmpH(o,best):1;if(c>0){best=o;ties=1;}else if(c===0)ties++;}
+    const c=best?cmpH(a,best):1;sc+=c>0?1:c===0?1/(ties+1):0;
+    for(const k of touched)used[k]=0;touched.length=0;
+  }
+  return sc/n;
+}
+// 인원수를 고려한 상대적 강도 (공평한 몫 1/k → 0.5)
+const strength=(eq,k)=>k<=2?eq:Math.pow(Math.max(1e-6,eq),Math.log(.5)/Math.log(1/k));
+const pct=x=>Math.round(x*100)+'%';
+function behind(p,title,html){const cur=G.behind[G.behind.length-1];if(cur)cur.items.push({p,title,html});}
+// 교체 때 받을 카드 후보: 내 앞 순서 사람 수만큼 위에서부터
+function repCandidates(p,order,K){const k=Math.max(0,order.indexOf(p));const c=[];for(let i=0;i<=k;i++)c.push(i<K.pk.length?K.pk[i]:null);return c;}
+function splitOptions(p,k,iters){
+  const h=G.hand[p],K=knownFor(p),base=G.comm.length,all=[];
+  const subs=[];if(k===2){for(let i=0;i<h.length;i++)for(let j=i+1;j<h.length;j++)subs.push([i,j]);}else for(let i=0;i<h.length;i++)subs.push([i]);
+  for(const sb of subs){
+    const rest=range(h.length).filter(i=>!sb.includes(i));
+    for(const d of rest){
+      const pv=rest.filter(i=>i!==d).map(i=>h[i]),ck=K.commKnown.slice();sb.forEach((i,j)=>{ck[base+j]=h[i];});
+      const raw=sim(pv,ck,K.pool,iters,-1,K.opps);
+      const lone=sb.map(i=>h[i]).filter(c=>c.r===0&&!pv.some(x=>x.r===0&&x.pack===c.pack)).length;
+      all.push({eq:raw-lone*.03+Math.random()*.012,raw,idx:sb,d,dc:h[d],priv:pv,ck});
+    }
+  }
+  return all.sort((x,y)=>y.eq-x.eq);
+}
+function aiSplit(p,k){
+  const all=splitOptions(p,k,G.m===2?90:70),b=all[0],h=G.hand[p];
+  const ch=evalAny(b.priv,b.ck.filter(Boolean)),notes=[];
+  if(ch.cat===13)notes.push(`<b>조커 더블 확정</b> — ${ch.src==='comm'?'개인카드 조커와 같은 팩 조커를 공유카드로':'같은 팩 조커 2장을 개인카드로'}`);
+  else if(b.priv.some(c=>c.r===0))notes.push('개인카드에 조커가 남아 지금은 조커 페널티 — 교체로 빼낼 계획');
+  if(b.idx.some(i=>h[i].r===0)&&ch.cat!==13)notes.push('조커를 공유카드로 보내 무력화 (상대 조커 더블 위험은 감점 반영)');
+  if(b.dc.r===0)notes.push(`조커 ${cs(b.dc)}는 비공개로 버림`);
+  if(b.priv[0].r&&b.priv[0].r===b.priv[1].r)notes.push(`개인카드에 ${rl(b.priv[0].r)} 페어를 지킴`);
+  behind(p,'공유카드 제출 · 개인카드 결정',
+    `받은 ${h.length}장: ${h.map(cs).join(' ')}<br>→ 공유 ${b.idx.map(i=>cs(h[i])).join(' ')} 제출 · 개인 ${b.priv.map(cs).join(' ')} · ${cs(b.dc)} 비공개 폐기<br>
+     현재 족보(아는 카드 기준): <b>${describe(ch).t}</b> · 추정 승률 <b>${pct(b.raw)}</b> (상대 ${G.A.length-1}명)
+     ${notes.length?`<ul>${notes.map(x=>`<li>${x}</li>`).join('')}</ul>`:''}
+     <p class="why">모든 나누는 방법을 모의 대결로 비교해 승률이 가장 높은 조합 선택. 버린 카드는 교체용 더미 맨 아래로 가서 나중에 누군가 받게 됨.</p>
+     <details><summary>차점 후보</summary><ul>${all.slice(1,4).map(o=>`<li>공유 ${o.idx.map(i=>cs(h[i])).join(' ')} · 개인 ${o.priv.map(cs).join(' ')} · 버림 ${cs(o.dc)} → ${pct(o.raw)}</li>`).join('')}</ul></details>`);
+  G.aiPlan[p]=b;return b.idx;
+}
+function discardOptions(p,iters){
+  const h=G.hand[p],K=knownFor(p);
+  return range(h.length).map(d=>{const pv=h.filter((_,k)=>k!==d);return{d,priv:pv,eq:sim(pv,K.commKnown,K.pool,iters,-1,K.opps)};}).sort((x,y)=>y.eq-x.eq);
+}
+function replaceEval(p,order,iters){
+  const K=knownFor(p),h=G.hand[p],cand=repCandidates(p,order,K);
+  const keep=sim(h,K.commKnown,K.pool,iters,-1,K.opps),vs=[0,1].map(i=>sim(h,K.commKnown,K.pool,iters,i,K.opps,cand));
+  return{K,keep,vs,cand};
+}
+function aiReplace(p,n,order){
+  const{K,keep,vs,cand}=replaceEval(p,order,300),h=G.hand[p];
+  let best=-1,bv=keep+(n===1?.03:.01);vs.forEach((v,i)=>{if(v>bv){bv=v;best=i;}});
+  const kc=cand.filter(Boolean);
+  behind(p,`개인카드 제${n}차 교체`,
+    `개인카드 ${h.map(cs).join(' ')} · ${knownTxt(K.commKnown)}<br>
+     <ul><li>유지 → ${pct(keep)}</li><li>${cs(h[0])} 교체 → ${pct(vs[0])}</li><li>${cs(h[1])} 교체 → ${pct(vs[1])}</li></ul>
+     → <b>${best<0?'유지':`${cs(h[best])} 교체`}</b>
+     <p class="why">${kc.length?`받게 될 수 있는 더미 위쪽 카드 중 아는 카드: ${kc.map(cs).join(' ')} (선입선출이라 추적 가능). `:'더미 위쪽 카드는 모르는 카드라 무작위로 가정. '}${n===1?'교체하면 버린 카드가 공개되므로 3%p 이상 좋아질 때만 교체.':'마지막 교체라 1%p만 좋아져도 교체 (받은 카드도 공개됨).'}${K.opps.flat().length?` 상대의 공개된 개인카드 ${K.opps.flat().map(cs).join(' ')}도 반영.`:''}</p>`);
+  return best;
+}
+function aiReveal(p,slots){
+  const pick=slots[(Math.random()*slots.length)|0];
+  behind(p,'상대 공유카드 공개',`→ <b>제${pick+1}공유카드 공개</b><p class="why">상대가 이미 아는 카드라 공개해도 잃을 정보가 없고, 모르는 카드 하나를 알게 됨 → 항상 공개. 뒷면만 보여 어느 쪽이 나은지 알 수 없어 무작위.</p>`);
+  return pick;
+}
+function aiBet(p,c){
+  const K=knownFor(p),k=Math.max(2,c.live);
+  const eq0=sim(G.hand[p],K.commKnown,K.pool,G.m===2?450:320,-1,K.opps),r=Math.random(),pot=c.pot,st=c.stack;
+  // 심리전 모드: 채팅으로 읽은 사람의 상태(+ 허세·약함 / − 진짜 강함)를 판단에 반영
+  const rd=G.chat&&G.read?(G.read[p]||0):0,faceHuman=c.toCall>0&&!G.folded[0]&&G.bet[0]===Math.max(...G.bet)&&G.bet[0]>0;
+  const adj=rd?(faceHuman?rd*.07:rd*.03):0,eq=Math.min(.99,Math.max(.01,eq0+adj)),s=strength(eq,k);
+  const psy=adj?` · 심리전 판단: 당신이 ${rd>0?'허세·약해 보임':'강해 보임'}(${rd>0?'+':''}${rd.toFixed(2)}) → 승률 ${adj>0?'+':''}${Math.round(adj*100)}%p 보정`:'';
+  const odds=c.toCall?c.toCall/(pot+c.toCall):0;
+  const size=f=>Math.max(1,Math.round(pot*f));
+  const mk=add=>{add=Math.max(add,c.minAdd);if(add>=st*.7)return{type:'allin',big:add<st};return{type:c.toCall?'raise':'bet',add};};
+  const R=(a,why)=>{a.eq=eq;a.known=K.commKnown;a.why=`${why}${a.big?' (금액이 남은 칩의 70%를 넘어 올인으로)':''}`;return a;};
+  const P=`승률 ${pct(eq)}${k>2?` (${k}명 기준 강도 ${pct(s)})`:''}${psy}`;
+  if(c.toCall===0){
+    if(!c.canRaise)return R({type:'check'},`${P} — 더 걸어도 받을 사람이 없어 넘김`);
+    if(c.canCheck){
+      if(s>.82)return R(mk(size(r<.5?1:.7)),`${P} — 매우 강함 → 크게 베트`);
+      if(s>.65)return r<.7?R(mk(size(.55)),`${P} — 강함 → 70% 확률로 팟의 절반쯤 베트`):R({type:'check'},`${P} — 강하지만 30% 확률로 체크해 숨김`);
+      if(s>.5)return r<.3?R(mk(size(.4)),`${P} — 보통 → 30% 확률로 작게 베트`):R({type:'check'},`${P} — 보통 → 체크`);
+      if(r<.08)return R(mk(size(.6)),`${P} — 약하지만 8% 확률의 <b>블러프</b>`);
+      return R({type:'check'},`${P} — 약함 → 체크`);
+    }
+    if(s>.82)return R(mk(size(r<.5?1:.75)),`체크 불가 · ${P} — 매우 강함 → 크게 베트`);
+    if(s>.62)return R(mk(size(.5)),`체크 불가 · ${P} — 강함 → 팟의 절반`);
+    if(s>.4)return R(mk(r<.5?1:size(.3)),`체크 불가 · ${P} — 애매함 → 작게 베트`);
+    if(r<.1)return R(mk(size(.6)),`체크 불가 · ${P} — 약하지만 <b>블러프</b>`);
+    if(s>.2||pot<=G.A.length*2)return R(mk(1),`체크 불가 · ${P} — 최소 1칩만 걸고 버팀`);
+    return R({type:'fold'},`체크 불가 · ${P} — 너무 약해 폴드`);
+  }
+  const base=`콜하려면 ${Math.min(c.toCall,st)}칩 · 팟 오즈 ${pct(odds)} · ${P}`;
+  if(c.canRaise){
+    if(s>.85&&r<.75)return R(mk(c.toCall+size(1)),`${base} → 매우 강해 크게 <b>레이즈</b>`);
+    if(s>.7&&r<.35)return R(mk(c.toCall+size(.6)),`${base} → 강해서 35% 확률로 <b>레이즈</b>`);
+    if(s<.3&&r<.03&&c.toCall<pot*.5)return R(mk(c.toCall+size(.8)),`${base} → 3% 확률의 <b>블러프 레이즈</b>`);
+  }
+  if(eq>=odds+.03)return R({type:'call'},`${base} → 승률이 팟 오즈보다 높아 <b>콜</b>`);
+  if(eq>=odds-.05&&r<.3)return R({type:'call'},`${base} → 팟 오즈에 살짝 못 미치지만 30% 확률로 <b>콜</b>`);
+  return R({type:'fold'},`${base} → 승률이 팟 오즈보다 낮아 <b>폴드</b>`);
+}
+function aiDecide(p,phase,data={}){
+  if(phase==='community')return aiSplit(p,data.k);
+  if(phase==='discard'){const pl=G.aiPlan[p];if(pl){const i=G.hand[p].findIndex(c=>c.id===pl.dc.id);if(i>=0)return i;}return discardOptions(p,150)[0].d;}
+  if(phase==='replace'||phase==='replace2')return aiReplace(p,phase==='replace'?1:2,data.order||G.A);
+  if(phase==='reveal')return aiReveal(p,data.slots);
+  if(phase==='bet')return aiBet(p,data.ctx);
+  return true;
+}
+
+// ───────── 초보자 도우미 (내가 아는 정보만) ─────────
+let HELP=false;try{HELP=localStorage.getItem('sh_help')==='1';}catch(e){}
+function computeHelp(u){
+  const h=G.hand[0];
+  if(u.phase==='community'){
+    const all=splitOptions(0,u.k,60),b=all[0],ch=evalAny(b.priv,b.ck.filter(Boolean)),tips=[];
+    G.helpPlan=b.dc.id;
+    if(ch.cat===13)tips.push('조커 더블이 확정되는 조합이에요 (최강 족보)!');
+    else if(b.priv.some(c=>c.r===0))tips.push('개인카드에 조커가 남으면 조커 페널티 — 교체 단계에서 꼭 빼세요.');
+    if(b.priv[0].r&&b.priv[0].r===b.priv[1].r)tips.push(`${rl(b.priv[0].r)} 페어를 개인카드로 지키는 조합이에요.`);
+    tips.push('공유카드는 모두가 함께 쓰니까, 나에게만 좋은 카드는 개인카드로 남기는 게 보통 유리해요.');
+    tips.push('버린 카드는 교체용 더미 맨 아래로 가서, 나중에 누군가(나일 수도) 받게 돼요. 무엇을 버렸는지 기억해 두세요.');
+    return{sel:b.idx.slice(),text:`추천: <b>${b.idx.map(i=>cs(h[i])).join(' ')}</b> 카드를 공유카드로 제출 → 다음 단계에서 ${cs(b.dc)} 카드를 버려 개인카드 <b>${b.priv.map(cs).join(' ')}</b><br>그때 족보: <b>${describe(ch).t}</b> · 예상 승률 <b>${pct(b.raw)}</b>`,tips};
+  }
+  if(u.phase==='discard'){
+    const opts=discardOptions(0,260),plan=opts.find(o=>h[o.d].id===G.helpPlan),b=plan&&plan.eq>=opts[0].eq-.04?plan:opts[0],tips=[];
+    if(b!==opts[0])tips.push('차이가 아주 작아서(오차 수준) 앞 단계 계획대로 추천했어요.');
+    if(h.some(c=>c.r===0)&&!b.priv.some(c=>c.r===0))tips.push('조커를 버리면 조커 페널티를 피할 수 있어요.');
+    return{sel:[b.d],text:`추천: <b>${cs(h[b.d])}</b> 버리기 → 개인카드 ${b.priv.map(cs).join(' ')} (예상 승률 <b>${pct(b.eq)}</b>)<ul>${opts.map(o=>`<li>${cs(h[o.d])} 버림 → ${pct(o.eq)}</li>`).join('')}</ul>`,tips};
+  }
+  if(u.phase==='replace'||u.phase==='replace2'){
+    const two=u.phase==='replace2',{K,keep,vs,cand}=replaceEval(0,u.order||G.A,300);
+    let best=-1,bv=keep+(two?.01:.03);vs.forEach((v,i)=>{if(v>bv){bv=v;best=i;}});
+    const tips=[];const kc=cand.filter(Boolean);
+    tips.push(kc.length?`더미 위쪽에서 받을 수 있는 카드 중 내가 아는 것: ${kc.map(cs).join(' ')} — 선입선출이라 추적할 수 있어요.`:'받게 될 더미 위쪽 카드는 내가 모르는 카드예요.');
+    tips.push(two?'2차 교체는 마지막 기회예요. 버린 카드와 받은 카드가 모두 공개돼요.':'교체하면 버린 카드가 모두에게 공개돼요.');
+    if(K.opps.flat().length)tips.push(`상대의 공개된 개인카드 ${K.opps.flat().map(cs).join(' ')}도 계산에 넣었어요.`);
+    return{sel:best<0?[]:[best],keep:best<0,text:`추천: <b>${best<0?'유지':`${cs(h[best])} 교체`}</b><ul><li>유지 → ${pct(keep)}</li><li>${cs(h[0])} 교체 → ${pct(vs[0])}</li><li>${cs(h[1])} 교체 → ${pct(vs[1])}</li></ul>`,tips};
+  }
+  if(u.phase==='reveal')return{slot:u.slots[0],text:'추천: <b>공개하기</b> (어느 쪽이든 OK)',tips:['상대가 낸 카드는 상대가 이미 아는 카드라 공개해도 잃을 게 없고, 나는 카드 1장을 더 알게 돼요.']};
+  if(u.phase==='bet'){
+    const c=u.ctx,K=knownFor(0),k=Math.max(2,c.live),eq=sim(h,K.commKnown,K.pool,450,-1,K.opps),s=strength(eq,k),pot=c.pot,tips=[];let rec;
+    const half=Math.max(c.minAdd,Math.min(c.stack,c.toCall+Math.round((pot+c.toCall)/2)));
+    if(k>2)tips.push(`${k}명이 남아 있어 승률이 낮아 보여요. 공평한 몫은 ${pct(1/k)}이고, 이를 기준으로 한 강도는 ${pct(s)}예요.`);
+    if(c.toCall>0){
+      const odds=c.toCall/(pot+c.toCall);
+      tips.push(`팟 오즈 ${pct(odds)}: 승률이 이보다 높으면 콜이 장기적으로 이득이에요.`);
+      if(s>.8&&c.canRaise)rec=`<b>레이즈</b> (예: +${half}칩) — 아주 유리해요`;
+      else if(eq>=odds)rec=`<b>콜</b> (+${Math.min(c.toCall,c.stack)}칩) — 승률이 팟 오즈보다 높아요`;
+      else rec='<b>폴드</b> — 승률이 팟 오즈보다 낮아요';
+    }else if(c.canCheck)rec=s>.65?`<b>베트</b> (예: +${half}칩) — 유리하니 칩을 키우세요`:s>.5?'<b>체크</b> 또는 작은 베트':'<b>체크</b> — 공짜로 다음 단계를 볼 수 있어요';
+    else{rec=s>.65?`<b>베트</b> (예: +${half}칩)`:s>.25?'<b>최소 베트 (+1칩)</b> — 체크가 안 되니 적게 걸고 버티기':'<b>폴드</b> 고려 — 많이 불리해요';tips.push('지금은 체크가 금지된 베팅이라 최소 1칩은 걸거나 폴드해야 해요.');}
+    return{text:`예상 승률 <b>${pct(eq)}</b> → 추천: ${rec}`,tips,add:c.canRaise&&(s>.65)?half:null};
+  }
+  return null;
+}
+function helperHTML(u){
+  if(!HELP||!['community','discard','replace','replace2','reveal','bet'].includes(u.phase))return'';
+  if(!u.help){
+    if(!u.helpPending){u.helpPending=true;setTimeout(()=>{if(G.ui!==u)return;try{u.help=computeHelp(u);}catch(e){console.error(e);u.help={text:'계산하지 못했어요.',tips:[]};}render();},30);}
+    return'<div class="helper"><div class="ht">🧭 도우미</div><p class="thinking"><span class="dot"></span>계산 중…</p></div>';
+  }
+  const H=u.help,canApply=(H.sel&&H.sel.length)||H.keep||H.slot!==undefined||H.add;
+  return`<div class="helper"><div class="ht">🧭 도우미 <small>내가 아는 카드만으로 계산한 참고용 추천</small></div>${H.text}
+    ${H.tips&&H.tips.length?`<ul class="tips">${H.tips.map(t=>`<li>${t}</li>`).join('')}</ul>`:''}
+    ${canApply?`<button type="button" class="helpbtn" data-act="helpApply">${H.slot!==undefined||H.keep?'추천대로 하기':H.add?'추천 금액으로 맞추기':'추천 카드 선택'}</button>`:''}</div>`;
+}
+
+// ───────── 렌더링 ─────────
+function cardHTML(c,o={}){
+  const cls=o.cls||'',attr=o.attr||'',tag=o.tag?`<span class="tag ${o.tagCls||''}">${o.tag}</span>`:'';
+  if(o.back||c.hidden){const pk=o.neutral||c.pack==='?'?'N':c.pack;return`<div class="card back pk${pk} ${cls}" ${attr}><span class="bk">${pk==='N'?'?':pk}</span>${tag}</div>`;}
+  if(c.r===0)return`<div class="card joker ${cls}" ${attr}><span class="mid">★</span><span class="jk">JOKER</span><i class="pk pk${c.pack}"></i>${tag}</div>`;
+  const red=c.s==='H'||c.s==='D';
+  return`<div class="card${red?' red':''} ${cls}" ${attr}><span class="tl">${rl(c.r)}<small>${SYM[c.s]}</small></span><span class="mid">${SYM[c.s]}</span><i class="pk pk${c.pack}"></i>${tag}</div>`;
+}
+function sdDeco(c){
+  const sd=G.showdown,m=sd.used[0]&&sd.used[0].has(c.id),a=sd.focus>=0&&sd.used[sd.focus]&&sd.used[sd.focus].has(c.id);
+  if(!m&&!a)return{cls:'fade'};
+  const kick=(!m||!sd.core[0].has(c.id))&&(!a||!sd.core[sd.focus].has(c.id));
+  const k=m&&a?'both':m?'me':'ai',label={both:'둘 다',me:'나',ai:NAME(sd.focus)}[k];
+  return{cls:`u-${k}${kick?' kick':''}`,tag:label+(kick?'·키커':''),tagCls:`t-${k}${kick?' t-kick':''}`};
+}
+function knownComm(){return G.comm.map(e=>e&&(e.owner===0||e.revealed)?e.card:null).filter(Boolean);}
+function badges(p){
+  const b=[];if(G.out[p])return'<span class="badge fold">탈락</span>';
+  if(p===G.first)b.push('<span class="role first">선</span>');
+  const i=G.A.indexOf(p);if(i>=0&&G.A.length>2)b.push(`<span class="badge">${i+1}번</span>`);
+  if(G.A.includes(p)&&G.folded[p])b.push('<span class="badge fold">폴드</span>');
+  else if(G.A.includes(p)&&G.stack[p]===0&&G.round)b.push('<span class="badge allin">올인</span>');
+  return b.join('');
+}
+function handCards(p){
+  const sd=G.showdown,showFace=sd&&sd.L.includes(p);
+  return(G.hand[p]||[]).map(c=>{
+    if(showFace)return cardHTML(c,sdDeco(c));
+    if(G.pub.has(c.id))return cardHTML(c,{tag:'공개',tagCls:'t-ai'});
+    return cardHTML(c,{back:true,neutral:true});
+  }).join('');
+}
+const BUBBLE_MS=9000;
+function renderSeats(){if(!G)return;$('#opps').innerHTML=T(range(G.n).filter(p=>p!==0).map(oppHTML).join(''));$('#seatYou').innerHTML=T(meHTML());}
+function bubbleHTML(p){const b=G.lastSay&&G.lastSay[p];if(!b||Date.now()-b.t>BUBBLE_MS)return'';
+  const e=String(b.text).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])).replace(/⟦/g,'[');
+  return`<div class="bubble${p===0?' me':''}">${e}</div>`;}
+function oppHTML(p){
+  const sd=G.showdown,cls=['oseat',G.out[p]?'out':'',G.A.includes(p)&&G.folded[p]?'fold':'',G.turn===p?'turn':''].join(' ');
+  let hn='';if(sd&&sd.L.includes(p))hn=`<div class="hn">${sd.desc[p].t}${sd.won[p]?` · +${sd.won[p]}`:''}</div>`;
+  return`<div class="${cls}">${bubbleHTML(p)}<div class="seat-info"><div class="nm">${NAME(p)} ${badges(p)}</div>
+    <div class="chips">◉ ${G.stack[p]}<small>남은 칩</small></div>
+    <div class="sub">이번 라운드 건 칩 <b>${G.commit[p]}</b>${G.say[p]?` · ${G.say[p]}`:''}</div>${hn}</div>
+    <div class="cards">${G.out[p]?'':handCards(p)}</div></div>`;
+}
+function meHTML(){
+  const u=G.ui,sd=G.showdown,sel=['community','discard','replace','replace2'].includes(u.phase);
+  const cards=(G.hand[0]||[]).map((c,i)=>{const d=sd&&sd.L.includes(0)?sdDeco(c):G.pub.has(c.id)?{tag:'공개됨',tagCls:'t-me'}:{};
+    return cardHTML(c,{...d,cls:[sel?'clickable':'',u.sel.includes(i)?'sel':'',d.cls||''].join(' '),attr:`data-act="hand" data-i="${i}"${sel?' tabindex="0" role="button"':''}`});}).join('');
+  let hn='';
+  if(sd&&sd.L.includes(0))hn=`<div class="hn">${sd.desc[0].t}${sd.won[0]?` · +${sd.won[0]}`:''}</div>`;
+  else if(G.hand[0].length===2){const h=evalAny(G.hand[0],knownComm());hn=`<div class="live">내가 아는 카드 기준: <b>${describe(h).t}</b></div>`;}
+  $('#seatYou').classList.toggle('turn',G.turn===0);
+  return`${bubbleHTML(0)}<div class="seat-info"><div class="nm">${NAME(0)} ${badges(0)}</div>
+    <div class="chips">◉ ${G.stack[0]}<small>남은 칩</small></div>
+    <div class="sub">이번 라운드에 건 칩 총 <b>${G.commit[0]}</b>${G.say[0]?` · ${G.say[0]}`:''}</div>${hn}</div>
+    <div class="cards">${G.out[0]?'<span class="muted">탈락 — 관전 중</span>':cards}</div>`;
+}
+const thrOf=()=>10*(G.m||2)+10;
+function boardHTML(){
+  const u=G.ui,sd=G.showdown;
+  const slots=range(5).map(i=>{
+    const e=G.comm[i];let inner,lab='';
+    if(!e)inner='<div class="card empty"></div>';
+    else{
+      lab=e.owner<0?'딜러':NAME(e.owner);
+      if(sd)inner=cardHTML(e.card,sdDeco(e.card));
+      else if(e.revealed)inner=cardHTML(e.card);
+      else if(e.owner===0)inner=cardHTML(e.card,{cls:'mine',tag:'다른 사람 미공개'});
+      else{const can=u.phase==='reveal'&&u.slots.includes(i);inner=cardHTML(e.card,{back:true,cls:can?'clickable pulse':'',attr:can?`data-act="slot" data-i="${i}" tabindex="0" role="button"`:''});}
+    }
+    return`<div class="slot">${inner}<div class="sl-l">제${i+1}${lab?` · ${lab}`:''}</div></div>`;
+  }).join('');
+  const r=G.resh;
+  return`<div class="slots">${slots}</div>
+   <div class="info"><span class="pot">팟 ${sum(G.commit)}</span><span>라운드 <b>${G.round}</b> · ${G.m||G.n}인</span>
+   <span>일반 더미 <b>${G.deck.length}</b>장</span><span>교체용 더미 <b>${G.pile.length}</b>장 / 기준 ${thrOf()}장</span>
+   ${r.announced?`<span class="warn">재혼합 예고 · 유예 ${r.left}라운드 남음</span>`:''}
+   <span class="legend"><i style="background:var(--packA)"></i>A팩 <i style="background:var(--packB)"></i>B팩</span>
+   <button type="button" class="infolink" data-act="info">카드 기록 보기</button></div>`;
+}
+function betHTML(c){
+  const showSlider=c.canRaise&&c.minAdd<c.stack,my=G.commit[0],callAmt=Math.min(c.toCall,c.stack);
+  const others=G.A.filter(p=>p!==0);const mx=Math.max(0,...others.map(p=>G.commit[p]));
+  let h=`<div class="betsum">
+    <div><span>내가 건 칩 (이번 라운드 총)</span><b class="c-me">${my}</b></div>
+    <div><span>다른 사람 중 가장 많이 건 칩</span><b class="c-ai">${mx}</b></div>
+    <div><span>팟 (테이블 위 전체)</span><b>${sum(G.commit)}</b></div>
+    <div><span>내 남은 칩 (최대로 걸 수 있는 양)</span><b>${c.stack}</b></div></div>
+    <p><b>제${c.street}차 베팅</b> · ${c.canCheck||c.toCall>0?(c.street===3&&!G.check3?'체크 금지':'체크 가능'):'체크 금지'} — ${c.toCall
+      ?`내 앞에서 <b>${c.toCall}</b>칩이 더 걸렸어요. 따라가려면(콜) <b>+${callAmt}</b>칩.`
+      :(c.canCheck?'아직 추가 베팅이 없어요. 체크하면 칩을 더 안 내고 넘어가요.':(c.canRaise?'체크가 금지돼 있어요 — 최소 1칩 이상 걸거나 폴드해야 해요.':'더 걸어도 받을 사람이 없어요.'))}
+      ${!c.canRaise&&c.toCall>0?'<br><span class="hint">지금은 레이즈할 수 없어요 (콜 또는 폴드).</span>':''}</p>`;
+  if(showSlider)h+=`<div class="slider"><label for="betAmt" class="hint">${c.toCall?'레이즈':'베트'} — 지금 추가로 낼 칩</label>
+    <input type="range" id="betAmt" min="${c.minAdd}" max="${c.stack}" value="${c.minAdd}" step="1">
+    <div class="quick"><button type="button" data-act="q" data-q="min">최소</button><button type="button" data-act="q" data-q="half">½팟</button><button type="button" data-act="q" data-q="pot">팟</button></div></div>
+    <p class="hint" id="betCalc"></p>`;
+  h+='<div class="btns">';
+  if(c.canCheck||(!c.canRaise&&c.toCall===0))h+='<button type="button" class="primary" data-act="btn" data-v="check">체크 (추가 0칩)</button>';
+  if(c.toCall>0)h+=`<button type="button" class="primary" data-act="btn" data-v="call">${callAmt>=c.stack?`콜 — 올인 +${callAmt}`:`콜 +${callAmt}`} → 내 총 ${my+callAmt}</button>`;
+  if(showSlider)h+='<button type="button" data-act="btn" data-v="bet" id="betBtn"></button>';
+  if(c.canRaise)h+=`<button type="button" data-act="btn" data-v="allin">올인 +${c.stack} → 내 총 ${my+c.stack}</button>`;
+  h+='<button type="button" class="danger" data-act="btn" data-v="fold">폴드 (건 칩 포기)</button></div>';
+  return h;
+}
+function controlsHTML(){return controlsMain()+helperHTML(G.ui);}
+function controlsMain(){
+  const u=G.ui;
+  switch(u.phase){
+    case'community':return`<p>공유카드로 낼 <b>${u.k}장</b>을 고르세요 → <b>제${u.slots.map(s=>s+1).join('·')}공유카드</b> (뒷면으로 제출, 모두가 사용)</p>
+      <p class="hint">조커를 개인카드로 들면 조커 페널티 — 단, 같은 팩 조커가 내 개인카드나 공유카드에 있으면 조커 더블(최강)!</p>
+      <div class="btns"><button type="button" class="primary" data-act="btn" data-v="submitComm" ${u.sel.length===u.k?'':'disabled'}>공유카드로 제출 (${u.sel.length}/${u.k})</button></div>`;
+    case'discard':return`<p>남은 3장 중 <b>버릴 1장</b>을 고르세요. 나머지 2장이 개인카드가 됩니다.</p>
+      <p class="hint">버린 카드는 비공개로 교체용 더미 <b>맨 아래</b>에 들어가요. 나중에 교체할 때 누군가 받게 됩니다.</p>
+      <div class="btns"><button type="button" class="primary" data-act="btn" data-v="discard" ${u.sel.length===1?'':'disabled'}>폐기하고 개인카드 확정</button></div>`;
+    case'replace2':return`<p><b>제2차 교체</b> — 개인카드 1장 교체 또는 유지. <b>버린 카드와 받은 카드 모두 공개</b>되고, 받은 카드는 라운드 끝까지 앞면이에요.</p>
+      <p class="hint">모두 먼저 확정한 뒤 선 다음 자리부터 실행. 교체용 더미 <b>맨 위</b> 카드를 받아요 (앞 사람이 바꾸면 그다음 카드).</p>
+      <div class="btns"><button type="button" class="primary" data-act="btn" data-v="replace" ${u.sel.length===1?'':'disabled'}>선택한 카드 교체</button><button type="button" data-act="btn" data-v="keep">유지</button></div>`;
+    case'replace':return`<p><b>제1차 교체</b> — 개인카드 1장 교체 또는 유지. 버린 카드는 공개되고, 받은 카드는 나만 봐요.</p>
+      <p class="hint">모두 먼저 확정한 뒤 선부터 실행. 교체용 더미 <b>맨 위</b> 카드를 받아요 (앞 사람이 바꾸면 그다음 카드). 섞지 않으니 기억한 카드로 추론할 수 있어요.</p>
+      <div class="btns"><button type="button" class="primary" data-act="btn" data-v="replace" ${u.sel.length===1?'':'disabled'}>선택한 카드 교체</button><button type="button" data-act="btn" data-v="keep">유지</button></div>`;
+    case'reveal':return`<p>상대가 낸 공유카드 중 <b>1장을 공개</b>할 수 있어요. 깜빡이는 카드를 누르거나 아래에서 고르세요.</p>
+      <div class="btns">${u.slots.map(i=>`<button type="button" class="primary" data-act="btn" data-v="rev" data-i="${i}">제${i+1}공유카드 공개</button>`).join('')}
+      <button type="button" data-act="btn" data-v="noreveal">공개 안 함</button></div>`;
+    case'bet':return betHTML(u.ctx);
+    case'next':return`${resultHTML()}<div class="btns"><button type="button" class="primary" data-act="btn" data-v="next">다음 라운드</button>
+      ${G.mode==='ai'?'<button type="button" data-act="behind">이번 판 AI 비하인드</button>':''}</div>${G.mode!=='ai'?'<p class="hint">모든 사람이 [다음 라운드]를 눌러야 진행돼요.</p>':''}`;
+    case'over':{
+      const w=u.winner;
+      const t=w===0?'🏆 최종 승리! 다른 모든 플레이어의 칩을 땄습니다.':G.out[0]?`탈락했습니다.${w>=0?` 최종 승리: ${NAME(w)}`:''}`:`게임 종료 — 최종 승리: ${NAME(w)}`;
+      return`${resultHTML()}<p class="result">${t}</p><div class="btns">${G.mode==='ai'?'<button type="button" class="primary" data-act="btn" data-v="newgame">새 게임</button><button type="button" data-act="behind">전체 AI 비하인드 보기</button>'
+        :G.mode==='online'?'<button type="button" class="primary" data-act="btn" data-v="rematch">같은 멤버로 다시 하기</button>':'<span class="hint">방장이 [같은 멤버로 다시 하기]를 누르면 새 게임이 시작돼요.</span>'}
+        <button type="button" data-act="decks">교체용·일반 더미 보기</button></div>`;}
+    default:{
+      let extra='';
+      if(G.mode==='online'&&NET.named){const ps=NET.named.peers();
+        const dis=Object.keys(remoteRes).map(Number).filter(p=>!ps.some(x=>x.peer===G.seats[p].peer));
+        if(dis.length)extra=`<div class="btns">${dis.map(p=>`<button type="button" data-act="takeover" data-p="${p}">연결 끊긴 ${NAME(p)} 대신 AI가 두기</button>`).join('')}</div>`;}
+      return`<p class="thinking"><span class="dot"></span>${u.msg||'진행 중…'}</p>${extra}`;}
+  }
+}
+function resultHTML(){
+  const sd=G.showdown;
+  if(!sd)return`<p class="result">${G.lastMsg}</p>`;
+  const rows=[...sd.L].sort((x,y)=>(x===0?-1:y===0?1:0)).map(p=>{
+    const h=sd.h[p],d=sd.desc[p],cls=p===0?'me':p===sd.focus?'ai':'ot';
+    const minis=orderBest(h).map(c=>cardHTML(c,{cls:sd.core[p].has(c.id)?'':'kick'})).join('');
+    return`<div class="sd-row ${cls}${sd.won[p]>0?' win':''}"><span class="who">${NAME(p)}${sd.won[p]>0?' 👑':''}</span>
+      <div class="mini">${minis||'<span class="muted">—</span>'}</div>
+      <div class="desc"><b>${d.t}</b>${d.s?`<span>${d.s}</span>`:''}${sd.won[p]>0?`<span>+${sd.won[p]}칩</span>`:''}</div></div>`;}).join('');
+  return`<div class="sd">${rows}<p class="verdict">${sd.msg}${sd.why?`<small>${sd.why}</small>`:''}</p></div>`;
+}
+function infoHTML(){
+  if(!G||!G.round)return'<h2>카드 기록</h2><p class="muted">게임을 시작하면 표시됩니다.</p>';
+  const sd=!!G.showdown,ri=G.rinfo;
+  const ST={all:'<span class="st all">모두 공개</span>',mine:'<span class="st mine">나만 앎</span>'};
+  const rows=range(5).map(i=>{const e=G.comm[i];
+    if(!e)return`<tr><td>제${i+1}</td><td></td><td class="muted">아직 없음</td><td></td></tr>`;
+    let card,st;const who=e.owner<0?'딜러':NAME(e.owner);
+    if(e.revealed||sd){card=cs(e.card);st=ST.all;}
+    else if(e.owner===0){card=cs(e.card);st=ST.mine;}
+    else{card=`<span class="muted">? (뒷면 ${e.card.pack}팩)</span>`;st=`<span class="st ai">${e.owner<0?'아무도 모름':`${who}만 앎`}</span>`;}
+    return`<tr><td>제${i+1}</td><td>${who}</td><td>${card}</td><td>${st}</td></tr>`;}).join('');
+  const r1=p=>{const r=ri.repl[p];if(!r)return'<span class="muted">—</span>';if(r==='keep')return'유지';return p===0&&r.nc?`${cs(r.old)} 버림 → ${cs(r.nc)} 받음`:`${cs(r.old)} 버림 (받은 카드 모름)`;};
+  const r2=p=>{const r=ri.repl2[p];if(!r)return'<span class="muted">—</span>';if(r==='keep')return'유지';return`${cs(r.old)} 버림 → ${cs(r.nc)} 받음 (공개)`;};
+  const people=G.A.map(p=>`<tr><td>${NAME(p)}${G.folded[p]?' (폴드)':''}</td><td>${r1(p)}</td><td>${r2(p)}</td></tr>`).join('');
+  // 교체용 더미: 위 → 아래, 내가 아는 카드만
+  const pile=G.pile.map((e,i)=>{const k=e.card&&(e.seen==='all'||(Array.isArray(e.seen)&&e.seen.includes(0)));return`<li>${i+1}. ${k?cs(e.card):'<span class="muted">?</span>'}${e.grace?' <span class="muted">· 유예 중 편입</span>':''}</li>`;}).join('');
+  let hist='',last=0;
+  for(const h of G.hist){
+    if(h.kind==='discard'&&h.p!==0)continue;
+    if(h.round!==last){hist+=`<li class="rh">라운드 ${h.round}</li>`;last=h.round;}
+    if(h.kind==='discard')hist+=`<li>${cs(h.card)} — 내가 비공개로 버림 ${ST.mine}</li>`;
+    else if(h.kind==='repl'||h.kind==='repl2')hist+=`<li>${cs(h.card)} — ${NAME(h.p)}가 ${h.kind==='repl'?'1차':'2차'} 교체로 버림 ${ST.all}</li>`;
+    else if(h.kind==='resh')hist+=`<li class="muted">— 재혼합: 예고 때부터 있던 카드 ${h.n}장이 일반 더미로 —</li>`;
+  }
+  return`<h2>카드 기록 <small class="muted" style="font-size:13px;font-family:var(--font-body)">라운드 ${G.round} · ${G.m}인</small></h2>
+   <h3>공유카드 5칸</h3>
+   <div style="overflow-x:auto"><table><tr><th>칸</th><th>낸 사람</th><th>카드</th><th>누가 아는지</th></tr>${rows}</table></div>
+   <h3>이번 라운드 내 정보</h3>
+   <dl class="kv"><dt>내 개인카드</dt><dd>${G.hand[0].length?G.hand[0].map(cs).join(' '):'<span class="muted">—</span>'}</dd>
+   <dt>내가 버린 카드</dt><dd>${ri.discard[0]?`${cs(ri.discard[0])} ${ST.mine}`:'<span class="muted">아직 안 버림</span>'}</dd></dl>
+   <h3>교체 기록 (이번 라운드)</h3>
+   <div style="overflow-x:auto"><table><tr><th>플레이어</th><th>1차 교체</th><th>2차 교체</th></tr>${people}</table></div>
+   <p class="muted" style="font-size:12px;margin:4px 0 0">다른 사람의 개인카드는 숫자·무늬·팩 모두 비공개예요 (2차 교체로 받은 카드만 공개).</p>
+   <h3>교체용 더미 — 위에서부터, 내가 아는 카드 (${G.pile.length}장 · 기준 ${thrOf()}장${G.resh.announced?` · 재혼합 예고, 유예 ${G.resh.left}라운드`:''})</h3>
+   <p class="muted" style="font-size:12px;margin:0 0 4px">섞지 않고 위에서 받고 아래로 버리니, 직접 본 카드는 위치까지 추적할 수 있어요. (기억 보조용 기록)</p>
+   <ol class="hist" style="max-height:180px;overflow:auto">${pile||'<li class="muted">비어 있음</li>'}</ol>
+   <h3>내가 아는 버려진 카드 (게임 전체)</h3>
+   <ul class="hist">${hist||'<li class="muted">아직 없음</li>'}</ul>`;
+}
+function behindHTML(){
+  const head='<h2>AI 비하인드</h2><p class="muted" style="margin:0;font-size:13px">각 판에서 AI가 무엇을 보고 왜 그렇게 골랐는지. 공정성을 위해 <b>끝난 판만</b> 공개됩니다.</p>';
+  if(!G||!G.behind||!G.behind.length)return head+'<p class="muted">아직 끝난 판이 없어요.</p>';
+  const done=G.behind.filter(b=>b.done).reverse(),live=G.behind.find(b=>!b.done);
+  let h=head;
+  if(live)h+=`<p class="bh-res">라운드 ${live.round}는 진행 중 — 끝나면 공개됩니다.</p>`;
+  if(!done.length)return h+'<p class="muted">아직 끝난 판이 없어요.</p>';
+  h+=done.map((b,i)=>`<details class="bh-round"${i===0?' open':''}><summary>라운드 ${b.round}<small>결정 ${b.items.length}개</small></summary>
+    ${b.items.map(it=>`<div class="bh-item"><div class="bt">${NAME(it.p)} · ${it.title}</div>${it.html}</div>`).join('')}
+    <div class="bh-res">${b.result}</div></details>`).join('');
+  return h;
+}
+function deckTable(cards,graceIds){
+  const rows=[];
+  for(const pack of ['A','B']){
+    const pc=cards.filter(c=>c.pack===pack);
+    for(const s of SUITS){const sc=pc.filter(c=>c.s===s).sort((a,b)=>a.r-b.r),red=s==='H'||s==='D';
+      rows.push(`<tr><th>${pack}팩 <span class="cs${red?' r':''}">${SYM[s]}</span></th><td>${sc.length?sc.map(c=>`<span class="cs${red?' r':''}${graceIds&&graceIds.has(c.id)?' g':''}">${rl(c.r)}</span>`).join(' '):'<span class="muted">—</span>'}</td><td class="n">${sc.length}장</td></tr>`);}
+    const jk=pc.filter(c=>c.r===0);
+    rows.push(`<tr><th>${pack}팩 조커</th><td>${jk.length?'★ '.repeat(jk.length).trim():'<span class="muted">—</span>'}</td><td class="n">${jk.length}장</td></tr>`);
+  }
+  return`<table class="dk">${rows.join('')}</table>`;
+}
+function decksHTML(){
+  if(!G||!G.round)return'<h2>남은 카드</h2><p class="muted">게임을 시작하면 표시됩니다.</p>';
+  if(G.ui.phase!=='over')return'<h2>남은 카드</h2><p class="muted">공정성을 위해 게임이 끝난 뒤에만 볼 수 있어요.</p>';
+  if(G.mode==='guest'&&!G.dk)return'<h2>남은 카드</h2><p class="muted">방장에게서 받아오는 중…</p>';
+  const pile=G.pile.map(e=>e.card),grace=new Set(G.pile.filter(e=>e.grace).map(e=>e.card.id));
+  const table=sum(G.hand.map(h=>h.length))+G.comm.length,pj=pile.filter(c=>c.r===0).length,dj=G.deck.filter(c=>c.r===0).length;
+  return`<h2>남은 카드 <small class="muted" style="font-size:13px;font-family:var(--font-body)">게임 종료 시점 · ${G.round}라운드</small></h2>
+    <div class="dsum"><span>교체용 더미 <b>${pile.length}</b>장 (조커 ${pj})</span><span>일반 더미 <b>${G.deck.length}</b>장 (조커 ${dj})</span><span>마지막 판 테이블 위 <b>${table}</b>장</span><span>합계 ${pile.length+G.deck.length+table} / 108</span></div>
+    <h3>교체용 더미 순서 (위 → 아래)</h3><p style="font-size:13px;line-height:1.9">${pile.map((c,i)=>`${i+1}.${cs(c)}`).join(' ')||'<span class="muted">비어 있음</span>'}</p>
+    <h3>교체용 더미 (${pile.length}장)</h3>${deckTable(pile,grace)}
+    <h3>일반 더미 (${G.deck.length}장)</h3>${deckTable(G.deck)}`;
+}
+const STEPS=['배분','공유카드 제출','개인카드 확정','1차 베팅','1차 교체','중간 공개','2차 베팅','2차 교체','최종 공개','3차 베팅','결과'];
+function updBet(){
+  const el=$('#betAmt'),b=$('#betBtn');if(!el||!b)return;const c=G.ui.ctx,v=+el.value,my=G.commit[0];
+  b.textContent=`${v>=c.stack?'올인':(c.toCall?'레이즈':'베트')} +${v} → 내 총 ${my+v}`;
+  const calc=$('#betCalc');
+  if(calc)calc.innerHTML=`지금 <b>+${v}</b>칩 → 이번 라운드 내 총 베팅 <b>${my+v}</b>칩 · 남는 칩 <b>${c.stack-v}</b> <span class="muted">(가능 범위 +${c.minAdd} ~ +${c.stack})</span>`;
+}
+// 이름 토큰: ⟦0⟧ = 이 화면의 플레이어(당신), ⟦i⟧ = i번 자리
+function T(h){
+  return String(h).replace(/⟦0⟧가/g,'당신이').replace(/⟦0⟧는/g,'당신은').replace(/⟦0⟧/g,'당신')
+    .replace(/⟦(\d)⟧/g,(m,d)=>(G&&G.names&&G.names[+d])||`자리 ${+d+1}`);
+}
+function render(){
+  if(!G)return;
+  $('#opps').innerHTML=T(range(G.n).filter(p=>p!==0).map(oppHTML).join(''));
+  $('#seatYou').innerHTML=T(meHTML());
+  $('#board').innerHTML=T(boardHTML());$('#controls').innerHTML=T(controlsHTML());updBet();
+  if($('#infoDlg').open)$('#infoBody').innerHTML=T(infoHTML());
+  if($('#deckDlg').open)$('#deckBody').innerHTML=T(decksHTML());
+  const st=G.stage||0;$('#steps').innerHTML=STEPS.map((s,i)=>`<span class="${i===st?'on':i<st?'done':''}">${s}</span>`).join('');
+  const lg=$('#log');lg.innerHTML=T(G.log.filter(l=>l.only===undefined||l.only===0).map(l=>`<div class="${l.cls}">${l.html}</div>`).join(''));lg.scrollTop=lg.scrollHeight;
+  if(G.mode==='online')netPush();
+  renderChat();
+}
+
+// ───────── 입력 ─────────
+function act(el){
+  if(!G)return;const a=el.dataset.act,u=G.ui;
+  if(a==='hand'){
+    const max={community:u.k,discard:1,replace:1,replace2:1}[u.phase];if(!max)return;
+    const i=+el.dataset.i,k=u.sel.indexOf(i);
+    if(k>=0)u.sel.splice(k,1);else{if(u.sel.length>=max){if(max===1)u.sel=[];else return;}u.sel.push(i);}
+    render();return;
+  }
+  if(a==='helpApply'){const H=u.help;if(!H)return;
+    if(H.slot!==undefined){answer(H.slot);return;}
+    if(H.keep){answer(-1);return;}
+    if(H.add){const s=$('#betAmt');if(s){s.value=H.add;updBet();}return;}
+    if(H.sel){u.sel=H.sel.slice();render();}return;}
+  if(a==='takeover'){const p=+el.dataset.p;if(G.mode!=='online'||!G.seats[p])return;G.seats[p].ctl='ai';G.seats[p].tk=true;log(`${NAME(p)}의 연결이 끊겨 AI가 대신 둡니다`,'sys');
+    const pr=remoteRes[p];if(pr){delete remoteRes[p];pr.r(aiDecide(p,pr.phase,pr.data||{}));}render();return;}
+  if(a==='slot'){if(u.phase==='reveal')answer(+el.dataset.i);return;}
+  if(a==='q'){const s=$('#betAmt');if(!s)return;const c=u.ctx;let v=c.minAdd;
+    if(el.dataset.q==='half')v=c.toCall+Math.round((c.pot+c.toCall)/2);if(el.dataset.q==='pot')v=c.toCall+c.pot+c.toCall;
+    s.value=Math.max(c.minAdd,Math.min(c.stack,v));updBet();return;}
+  if(a!=='btn')return;
+  switch(el.dataset.v){
+    case'submitComm':if(u.sel.length===u.k)answer(u.sel.slice());break;
+    case'discard':case'replace':if(u.sel.length===1)answer(u.sel[0]);break;
+    case'keep':case'noreveal':answer(-1);break;
+    case'rev':answer(+el.dataset.i);break;
+    case'check':answer({type:'check'});break;
+    case'call':answer({type:'call'});break;
+    case'fold':answer({type:'fold'});break;
+    case'allin':answer({type:'allin'});break;
+    case'bet':{const v=+$('#betAmt').value;answer(v>=u.ctx.stack?{type:'allin'}:{type:u.ctx.toCall?'raise':'bet',add:v});break;}
+    case'next':answer(true);break;
+    case'newgame':openStart();break;
+    case'rematch':if(G.mode==='online')newGame({N:G.N,mode:'online',seats:G.seats.map(s=>({...s,ctl:s.tk?'remote':s.ctl,tk:false}))});break;
+  }
+}
+document.addEventListener('click',e=>{const el=e.target.closest('[data-act]');if(!el)return;
+  const a=el.dataset.act;if(a==='info')return openInfo();if(a==='behind')return openBehind();if(a==='decks')return openDecks();act(el);});
+document.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.matches('.card[data-act]')){e.preventDefault();act(e.target);}});
+document.addEventListener('input',e=>{if(e.target.id==='betAmt')updBet();});
+function openStart(){$('#start').hidden=false;$('#startCancel').hidden=!G;}
+$('#startCancel').addEventListener('click',()=>{$('#start').hidden=true;});
+let startMode='ai';
+$('#startForm').addEventListener('submit',e=>{e.preventDefault();
+  if(startMode==='online'){joinRoom();return;}
+  let n=parseInt($('#startChips').value,10);if(!(n>=2))n=30;n=Math.min(500,n);
+  const cnt=+$('#aiCount').value||2;
+  $('#start').hidden=true;netLeave();
+  newGame({N:n,mode:'ai',chat:$('#startChat').checked&&!!SAMPLE,seats:[{ctl:'local',name:'당신'},...range(cnt-1).map(i=>({ctl:'ai',name:AINAMES[i]}))]});
+});
+let confirmNew=false;
+$('#newBtn').addEventListener('click',()=>{
+  if(!G||G.ui.phase==='over'){openStart();return;}
+  const b=$('#newBtn');if(confirmNew){confirmNew=false;b.textContent='새 게임';openStart();return;}
+  confirmNew=true;b.textContent='정말 새로? 한 번 더';setTimeout(()=>{confirmNew=false;b.textContent='새 게임';},2500);
+});
+const openInfo=()=>{$('#infoBody').innerHTML=T(infoHTML());$('#infoDlg').showModal();};
+const openBehind=()=>{$('#behindBody').innerHTML=T(behindHTML());$('#behindDlg').showModal();};
+const openDecks=()=>{$('#deckBody').innerHTML=T(decksHTML());$('#deckDlg').showModal();if(G&&G.mode==='guest'&&!G.dk&&NET.named)NET.named.emit('dkreq',{}).catch(()=>{});};
+$('#infoBtn').addEventListener('click',openInfo);
+$('#behindBtn').addEventListener('click',openBehind);
+for(const id of ['info','behind','deck','rules'])$(`#${id}Close`).addEventListener('click',()=>$(`#${id}Dlg`).close());
+$('#rulesBtn').addEventListener('click',()=>$('#rulesDlg').showModal());
+function setHelp(on){HELP=on;try{localStorage.setItem('sh_help',on?'1':'0');}catch(e){}
+  const b=$('#helpBtn');b.textContent=`도우미 ${on?'ON':'OFF'}`;b.classList.toggle('primary',on);b.setAttribute('aria-pressed',on);
+  $('#startHelp').checked=on;render();}
+$('#helpBtn').addEventListener('click',()=>setHelp(!HELP));
+$('#startHelp').addEventListener('change',e=>setHelp(e.target.checked));
+
+// ───────── 온라인 (room + 참가자별 암호화) ─────────
+// 방장 화면 = 딜러. 참가자 화면마다 그 사람이 봐도 되는 정보만 ECDH로 만든 개별 키로 암호화해 보낸다.
+const ROOMP=(window.claude&&typeof window.claude.use==='function')?window.claude.use('room').catch(()=>null):Promise.resolve(null);
+const NET={named:null,role:null,code:null,offs:[],timer:null,pushT:0,lastRx:0,pendAct:null,
+  kp:null,pub:null,keys:{},xids:{},lobby:[],max:4,fill:false,N:30,key:null,hostPeer:null,tok:null,dkAsked:false,started:false,myLabel:''};
+const CRY=window.crypto&&window.crypto.subtle;
+const b64=u8=>{let s='';for(const x of u8)s+=String.fromCharCode(x);return btoa(s);};
+const ub64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+const genKP=()=>CRY.generateKey({name:'ECDH',namedCurve:'P-256'},true,['deriveKey']);
+const pubJwk=async kp=>{const j=await CRY.exportKey('jwk',kp.publicKey);return{x:j.x,y:j.y};};
+async function deriveK(kp,pk){
+  const k=await CRY.importKey('jwk',{kty:'EC',crv:'P-256',x:String(pk.x),y:String(pk.y),ext:true},{name:'ECDH',namedCurve:'P-256'},false,[]);
+  return CRY.deriveKey({name:'ECDH',public:k},kp.privateKey,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);}
+async function seal(key,obj){const iv=crypto.getRandomValues(new Uint8Array(12));const ct=new Uint8Array(await CRY.encrypt({name:'AES-GCM',iv},key,new TextEncoder().encode(JSON.stringify(obj))));return{iv:b64(iv),ct:b64(ct)};}
+async function open_(key,m){const pt=await CRY.decrypt({name:'AES-GCM',iv:ub64(m.iv)},key,ub64(m.ct));return JSON.parse(new TextDecoder().decode(pt));}
+const netStatus=h=>{$('#netStatus').innerHTML=h;};
+const LABELS=['A','B','C','D'];
+function updHeader(){
+  const on=!!(G&&G.mode!=='ai');$('#behindBtn').hidden=on;
+  document.querySelector('h1 small').textContent=on?`v1.6 · 온라인 ${G.n}인`:G?`v1.6 · ${G.n}인 AI 대전`:'v1.6';
+  updNetChip();
+}
+function updNetChip(){
+  const c=$('#netChip');if(!NET.role){c.hidden=true;return;}c.hidden=false;
+  let ok,txt;
+  if(NET.role==='host'){const ps=NET.named?NET.named.peers():[];
+    if(G&&G.mode==='online'){const rs=remoteSeats().filter(p=>!G.out[p]);const on=rs.filter(p=>ps.some(x=>x.peer===G.seats[p].peer)).length;ok=on===rs.length;txt=`연결 ${on}/${rs.length}명`;}
+    else{ok=NET.lobby.length>0;txt=`참가 ${NET.lobby.length}명 대기`;}}
+  else{ok=Date.now()-NET.lastRx<8000;txt=ok?`${NET.myLabel?`플레이어 ${NET.myLabel} · `:''}방장과 연결됨`:NET.lastRx?'방장 응답 없음':'방장 기다리는 중';}
+  c.className='netchip '+(ok?'ok':'bad');c.textContent=`방 ${NET.code} · ${txt}`;
+}
+async function netLeave(){
+  NET.offs.forEach(f=>{try{f();}catch(e){}});NET.offs=[];clearInterval(NET.timer);NET.timer=null;
+  const n=NET.named;Object.assign(NET,{named:null,role:null,code:null,pendAct:null,lastRx:0,keys:{},xids:{},lobby:[],key:null,hostPeer:null,dkAsked:false,started:false,myLabel:''});
+  $('#hostStart').hidden=true;
+  if(n){try{await n.leave();}catch(e){}}
+  updNetChip();
+}
+function randCode(){const A='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';let s='';for(let i=0;i<5;i++)s+=A[(Math.random()*A.length)|0];return s;}
+async function hostRoom(){
+  const room=await ROOMP;if(!room||!CRY)return;
+  await netLeave();if(G&&G.mode!=='ai'){TOKEN++;localRes=null;remoteRes={};G=null;}
+  NET.N=Math.min(500,Math.max(2,parseInt($('#hostChips').value,10)||30));NET.max=+$('#hostMax').value||4;NET.fill=$('#hostFill').checked;
+  NET.kp=await genKP();NET.pub=await pubJwk(NET.kp);
+  const code=randCode();netStatus('방 여는 중…');
+  let named;try{named=await room.join('sh-'+code.toLowerCase());}catch(e){netStatus(`방을 열지 못했어요 (${e&&e.code||'오류'}).`);return;}
+  Object.assign(NET,{named,role:'host',code,lobby:[],started:false});
+  NET.offs.push(named.on('hello',async m=>{
+    if(m.sameTab||!m.data||!m.data.pk)return;
+    try{NET.keys[m.peer]=await deriveK(NET.kp,m.data.pk);NET.xids[m.peer]=String(m.data.pk.x).slice(0,16);}catch(e){return;}
+    named.emit('hk',{to:NET.xids[m.peer],pk:NET.pub}).catch(()=>{});
+  }));
+  NET.offs.push(named.on('join',async m=>{
+    const key=NET.keys[m.peer];if(!key)return;let d;try{d=await open_(key,m.data);}catch(e){return;}
+    const tok=String(d.tok||'').slice(0,40),xid=NET.xids[m.peer];
+    if(G&&G.mode==='online'){
+      const s=G.seats.findIndex(x=>x.tok===tok);
+      if(s<0){named.emit('full',{to:xid}).catch(()=>{});return;}
+      Object.assign(G.seats[s],{peer:m.peer,xid});if(G.seats[s].tk){G.seats[s].ctl='remote';G.seats[s].tk=false;}
+      log(`${NAME(s)}가 다시 연결됐어요`,'sys');render();netPushNow();return;
+    }
+    let e=NET.lobby.find(x=>x.tok===tok);
+    if(!e){if(NET.lobby.length>=NET.max-1){named.emit('full',{to:xid}).catch(()=>{});return;}e={tok,label:LABELS[NET.lobby.length+1]};NET.lobby.push(e);}
+    Object.assign(e,{peer:m.peer,xid});lobbyUpdate();
+  }));
+  NET.offs.push(named.on('act',m=>{if(!G||G.mode!=='online')return;const p=G.seats.findIndex(s=>s.peer===m.peer&&s.ctl==='remote');if(p>=0)netHandleAct(p,m.data);}));
+  NET.offs.push(named.on('dkreq',()=>netSendDecks()));
+  NET.offs.push(named.onPeers(()=>{if(!(G&&G.mode==='online')){const ps=named.peers();const before=NET.lobby.length;NET.lobby=NET.lobby.filter(e=>ps.some(x=>x.peer===e.peer));if(NET.lobby.length!==before)NET.lobby.forEach((e,i)=>{e.label=LABELS[i+1];});lobbyUpdate();}updNetChip();}));
+  NET.timer=setInterval(()=>{if(G&&G.mode==='online'){netPushNow();render();}else lobbyUpdate();updNetChip();},2500);
+  lobbyUpdate();
+}
+function lobbyUpdate(){
+  if(NET.role!=='host'||(G&&G.mode==='online'))return;
+  const n=NET.lobby.length,total=NET.fill?NET.max:n+1;
+  netStatus(`방 코드 <span class="code">${NET.code}</span>참가자: ${n?NET.lobby.map(e=>'플레이어 '+e.label).join(', '):'아직 없음'} (${n+1}/${NET.max}명)${NET.fill&&total>n+1?` · 빈 ${total-n-1}자리는 AI`:''}`);
+  const b=$('#hostStart');b.hidden=false;b.disabled=n<1;b.textContent=`게임 시작 (${total}인)`;
+  if(NET.named)NET.named.emit('lobby',{list:NET.lobby.map(e=>({x:e.xid,l:e.label})),max:NET.max}).catch(()=>{});
+  updNetChip();
+}
+function hostStart(){
+  if(NET.role!=='host'||!NET.lobby.length)return;
+  const seats=[{ctl:'local',name:'플레이어 A',tok:null},...NET.lobby.map(e=>({ctl:'remote',peer:e.peer,xid:e.xid,tok:e.tok,name:'플레이어 '+e.label}))];
+  let ai=0;if(NET.fill)while(seats.length<NET.max)seats.push({ctl:'ai',name:AINAMES[ai++]});
+  $('#start').hidden=true;newGame({N:NET.N,mode:'online',seats});netPushNow();
+}
+function validAct(p,ph,data,v){
+  const H=G.hand[p].length,I=x=>Number.isInteger(x);
+  switch(ph){
+    case'community':{const k=data.k;return Array.isArray(v)&&v.length===k&&v.every(x=>I(x)&&x>=0&&x<H)&&new Set(v).size===k?v.slice():undefined;}
+    case'discard':return I(v)&&v>=0&&v<H?v:undefined;
+    case'replace':case'replace2':return I(v)&&v>=-1&&v<H?v:undefined;
+    case'reveal':return I(v)&&(v===-1||data.slots.includes(v))?v:undefined;
+    case'bet':{if(!v||typeof v!=='object')return;const t=v.type;if(!['check','call','fold','allin','bet','raise'].includes(t))return;
+      return t==='bet'||t==='raise'?{type:t,add:Math.max(0,Math.floor(+v.add||0))}:{type:t};}
+    case'next':return true;
+  }
+}
+function netHandleAct(p,d){
+  const pr=remoteRes[p];if(!d||!pr||d.seq!==pr.seq)return;
+  const v=validAct(p,pr.phase,pr.data||{},d.v);if(v===undefined)return;
+  delete remoteRes[p];G.rui[p]={phase:'wait',msg:'다른 플레이어를 기다리는 중…',seq:++SEQ};
+  if(G.ui.phase==='wait')G.ui.msg=waitingText();render();pr.r(v);
+}
+function netPush(){if(NET.pushT)return;NET.pushT=setTimeout(()=>{NET.pushT=0;netPushNow();},70);}
+async function netPushNow(){
+  if(NET.role!=='host'||!NET.named||!G||G.mode!=='online')return;
+  for(const p of remoteSeats()){const s=G.seats[p],key=NET.keys[s.peer];if(!key)continue;
+    try{const v=buildView(p),m=await seal(key,v);NET.named.emit('st',{to:s.xid,...m}).catch(()=>{});}catch(e){console.error(e);}}
+}
+const BYTES=o=>new TextEncoder().encode(JSON.stringify(o)).length;
+// v번 자리가 봐도 되는 정보만, v가 0번이 되도록 회전
+function buildView(v){
+  const n=G.n,R=i=>i<0?i:(i-v+n)%n,arr=a=>range(n).map(i=>a[(i+v)%n]);
+  const tk=s=>typeof s==='string'?s.replace(/⟦(\d)⟧/g,(m,d)=>`⟦${R(+d)}⟧`):s;
+  const sd=G.showdown,showH=p=>sd&&sd.L.includes(p);
+  const ui=G.rui[v]?{...G.rui[v]}:{phase:'wait',msg:'진행 중…'};
+  if(ui.winner!==undefined)ui.winner=R(ui.winner);
+  if(G.out[v]&&ui.phase==='wait')ui.msg='탈락 — 관전 중…';
+  if(ui.msg)ui.msg=tk(ui.msg);if(ui.order)ui.order=ui.order.map(R);
+  const view={gid:G.gid,N:G.N,n,nm:arr(G.names),st:arr(G.stack),f:R(G.first),rd:G.round,sg:G.stage||0,m:G.m,A:G.A.map(R),out:arr(G.out),fd:arr(G.folded),
+    tu:R(G.turn),dl:G.deck.length,pi:G.pile.map(e=>e.seen==='all'||(Array.isArray(e.seen)&&e.seen.includes(v))?e.card.id:-1),pg:G.pile.map(e=>e.grace?1:0).join(''),
+    rs:[G.resh.announced?1:0,G.resh.left],
+    h:arr(G.hand.map((hh,p)=>hh.map(c=>p===v||G.pub.has(c.id)||showH(p)?c.id:-3))),
+    cm:G.comm.map(e=>[e.owner===v||e.revealed?e.card.id:(e.card.pack==='A'?-1:-2),R(e.owner),e.revealed?1:0]),
+    cmt:arr(G.commit),sy:arr(G.say),pb:[...G.pub],
+    sd:sd?{L:sd.L.map(R),pots:sd.pots.map(pt=>[pt.amt,pt.win.map(R)]),won:arr(sd.won),m:tk(sd.msg)}:0,
+    po:G.publicOut.map(c=>c.id),dc:G.rinfo.discard[v]?G.rinfo.discard[v].id:-9,
+    rp:arr(range(n).map(p=>{const r=G.rinfo.repl[p];return!r?0:r==='keep'?1:[r.old.id,p===v?r.nc.id:-9];})),
+    rp2:arr(range(n).map(p=>{const r=G.rinfo.repl2[p];return!r?0:r==='keep'?1:[r.old.id,r.nc.id];})),
+    hs:G.hist.filter(h=>!(h.kind==='discard'&&h.p!==v)).map(h=>h.kind==='resh'?[h.round,'x',h.n]:[h.round,h.kind==='discard'?'d':h.kind==='repl'?'r':'s',R(h.p),h.card.id]).slice(-30),
+    lm:tk(G.lastMsg),lg:G.log.filter(l=>l.only===undefined||l.only===v).slice(-6).map(l=>[l.i,tk(l.html),l.cls]),
+    ui,c3:G.check3,ab:G.anyBet};
+  while(BYTES(view)>2700&&(view.lg.length>1||view.hs.length>2)){if(view.lg.length>1)view.lg.shift();else view.hs.shift();}
+  return view;
+}
+function netSendDecks(){
+  if(!G||G.ui.phase!=='over'||!NET.named)return;
+  const enc=a=>a.map(x=>x.toString(36).padStart(2,'0')).join('');
+  NET.named.emit('dk',{d:enc(G.deck.map(c=>c.id)),p:enc(G.pile.map(e=>e.card.id)),g:enc(G.pile.filter(e=>e.grace).map(e=>e.card.id))}).catch(()=>{});
+}
+async function joinRoom(){
+  const room=await ROOMP;if(!room||!CRY)return;
+  const code=($('#joinCode').value||'').trim().toUpperCase();
+  if(!/^[A-Z0-9]{5}$/.test(code)){netStatus('방 코드 5자리를 입력해 주세요.');return;}
+  await netLeave();TOKEN++;localRes=null;remoteRes={};G=null;
+  netStatus('참가하는 중…');
+  NET.kp=await genKP();NET.pub=await pubJwk(NET.kp);const myX=String(NET.pub.x).slice(0,16);
+  let tok=null;try{tok=localStorage.getItem('sh_tok_'+code);}catch(e){}
+  if(!tok){tok=Math.random().toString(36).slice(2)+Math.random().toString(36).slice(2);try{localStorage.setItem('sh_tok_'+code,tok);}catch(e){}}
+  NET.tok=tok;
+  let named;try{named=await room.join('sh-'+code.toLowerCase());}catch(e){netStatus(`참가하지 못했어요 (${e&&e.code||'오류'}).`);return;}
+  Object.assign(NET,{named,role:'guest',code,lastRx:0});
+  NET.offs.push(named.on('hk',async m=>{
+    if(!m.data||m.data.to!==myX)return;
+    if(NET.key&&NET.hostPeer===m.peer)return;
+    try{NET.key=await deriveK(NET.kp,m.data.pk);}catch(e){return;}
+    NET.hostPeer=m.peer;named.emit('join',await seal(NET.key,{tok:NET.tok})).catch(()=>{});
+  }));
+  NET.offs.push(named.on('lobby',m=>{if(m.peer!==NET.hostPeer)return;NET.lastRx=Date.now();
+    const me=(m.data.list||[]).find(e=>e.x===myX);NET.myLabel=me?me.l:'';
+    if(!G)netStatus(me?`플레이어 ${me.l}로 참가했어요 — 방장이 시작하기를 기다리는 중 (${(m.data.list||[]).length+1}/${m.data.max}명)`:'참가 확인 중…');updNetChip();}));
+  NET.offs.push(named.on('full',m=>{if(m.data&&m.data.to===myX)netStatus('방이 가득 찼거나 이미 시작한 게임이에요.');}));
+  NET.offs.push(named.on('st',async m=>{
+    if(!m.data||m.data.to!==myX||!NET.key||m.peer!==NET.hostPeer)return;
+    let v;try{v=await open_(NET.key,m.data);}catch(e){return;}
+    NET.lastRx=Date.now();applyView(v);}));
+  NET.offs.push(named.on('dk',m=>{if(m.peer===NET.hostPeer&&G&&G.mode==='guest')applyDecks(m.data);}));
+  const hello=()=>{if(NET.named)NET.named.emit('hello',{pk:NET.pub}).catch(()=>{});};
+  hello();
+  NET.timer=setInterval(()=>{
+    if(!NET.key||Date.now()-NET.lastRx>6000){NET.key=null;hello();}
+    if(NET.pendAct&&NET.named)NET.named.emit('act',NET.pendAct).catch(()=>{});
+    updNetChip();},2000);
+  netStatus(`방 ${code}에 연결 중…`);updNetChip();
+}
+function netSendAct(v){
+  if(!NET.named||!G.ui.seq||G.ui.phase==='wait')return;
+  NET.pendAct={seq:G.ui.seq,v};NET.named.emit('act',NET.pendAct).catch(()=>{});
+  G.ui={phase:'wait',sel:[],msg:'전송 중…',seq:G.ui.seq};render();
+}
+let hidN=0;
+const vcard=x=>x>=0?FULL[x]:{id:-(++hidN),r:-1,s:'?',pack:x===-1?'A':x===-2?'B':'?',hidden:true};
+function applyView(d){
+  try{
+    hidN=0;
+    const prev=G&&G.mode==='guest'?G:null,same=prev&&prev.gid===d.gid;
+    const n=d.n;
+    const g={mode:'guest',gid:d.gid,N:d.N,n,names:d.nm,stack:d.st,first:d.f,round:d.rd,stage:d.sg,m:d.m,A:d.A,out:d.out,folded:d.fd,turn:d.tu,
+      deck:{length:d.dl},pile:d.pi.map((x,i)=>({card:x>=0?FULL[x]:null,grace:d.pg[i]==='1',seen:x>=0?'all':[]})),
+      resh:{announced:!!d.rs[0],left:d.rs[1]},hand:d.h.map(a=>a.map(vcard)),
+      comm:d.cm.map(e=>({card:vcard(e[0]),owner:e[1],revealed:!!e[2]})),commit:d.cmt,bet:Array(n).fill(0),say:d.sy,pub:new Set(d.pb||[]),
+      publicOut:d.po.map(x=>FULL[x]),
+      rinfo:{discard:[d.dc>=0?FULL[d.dc]:null],repl:d.rp.map(r=>r===0?null:r===1?'keep':{old:FULL[r[0]],nc:r[1]>=0?FULL[r[1]]:null}),
+        repl2:d.rp2.map(r=>r===0?null:r===1?'keep':{old:FULL[r[0]],nc:FULL[r[1]]})},
+      hist:d.hs.map(h=>h[1]==='x'?{round:h[0],kind:'resh',n:h[2]}:{round:h[0],kind:h[1]==='d'?'discard':h[1]==='r'?'repl':'repl2',p:h[2],card:FULL[h[3]]}),
+      lastMsg:d.lm,showdown:null,behind:[],dk:null,check3:d.c3,anyBet:d.ab,seats:null,logN:0};
+    const map=new Map((same?prev.log:[]).map(l=>[l.i,l]));d.lg.forEach(([i,html,cls])=>map.set(i,{i,html,cls}));
+    g.log=[...map.values()].sort((a,b)=>a.i-b.i).slice(-300);
+    if(d.sd){const comm=g.comm.map(e=>e.card),h=[];d.sd.L.forEach(p=>{h[p]=evalHand(g.hand[p],comm);});
+      const Gsave=G;G=g;g.showdown=buildSd(h,d.sd.L,d.sd.pots.map(([amt,win])=>({amt,win})),d.sd.won,d.sd.m);G=Gsave;}
+    const u=d.ui||{phase:'wait',msg:''};
+    if(NET.pendAct&&NET.pendAct.seq!==u.seq)NET.pendAct=null;
+    if(NET.pendAct)g.ui={phase:'wait',sel:[],msg:'전송 중…',seq:u.seq};
+    else if(same&&prev.ui.seq===u.seq&&u.phase!=='wait')g.ui=prev.ui;
+    else g.ui={sel:[],...u,msg:u.msg||'진행 중…'};
+    if(same&&prev.dk&&prev.round===g.round){g.dk=prev.dk;g.deck=prev.deck;g.pile=prev.pile;}
+    if(u.phase!=='over')NET.dkAsked=false;
+    const first=!prev;G=g;
+    if(first){$('#start').hidden=true;updHeader();}
+    render();
+    if(u.phase==='over'&&!g.dk&&!NET.dkAsked){NET.dkAsked=true;NET.named.emit('dkreq',{}).catch(()=>{});}
+  }catch(e){console.error(e);}
+}
+function applyDecks(d){
+  const dec=s=>(s.match(/../g)||[]).map(x=>FULL[parseInt(x,36)]).filter(Boolean),gs=new Set(dec(d.g).map(c=>c.id));
+  G.dk=true;G.deck=dec(d.d);G.pile=dec(d.p).map(c=>({card:c,grace:gs.has(c.id),seen:'all'}));render();
+}
+document.querySelectorAll('.modes button').forEach(b=>b.addEventListener('click',()=>{
+  startMode=b.dataset.mode;
+  document.querySelectorAll('.modes button').forEach(x=>{x.classList.toggle('on',x===b);x.setAttribute('aria-selected',x===b);});
+  $('#paneAI').hidden=startMode!=='ai';$('#paneOnline').hidden=startMode!=='online';
+}));
+$('#hostBtn').addEventListener('click',hostRoom);
+$('#hostStart').addEventListener('click',hostStart);
+$('#joinBtn').addEventListener('click',joinRoom);
+ROOMP.then(r=>{
+  const ok=!!(r&&CRY);
+  $('#netAvail').textContent=ok?'실시간 연결 가능 — 한 명이 방을 만들고, 나머지는 같은 주소에서 방 코드로 참가하세요 (최대 4인, 브라우저끼리 직접 연결).'
+    :'온라인 대전을 쓸 수 없어요. 실시간 연결 라이브러리(PeerJS)를 불러오지 못했거나 이 브라우저가 WebRTC를 지원하지 않아요. 새로고침하거나 다른 브라우저로 열어 보세요.';
+  $('#hostBtn').disabled=!ok;$('#joinBtn').disabled=!ok;
+});
+setHelp(HELP);
+// ───────── 심리전 모드 (AI와 실시간 대화, sample 기능) ─────────
+// AI는 자기 카드와 공개 정보만 프롬프트로 받는다. 사람의 개인카드는 절대 넣지 않는다.
+const SAMPLEP=(window.claude&&typeof window.claude.use==='function')?window.claude.use('sample').catch(()=>null):Promise.resolve(null);
+let SAMPLE=null,chatBusy=false,chatDead=false;
+SAMPLEP.then(s=>{SAMPLE=s;$('#chatOpt').hidden=!s;});
+const PERSONA={'AI 알파':'냉정한 분석가. 존댓말, 짧고 건조하게, 확률 얘기를 즐김.','AI 베타':'허세가 심한 도박꾼. 반말, 도발적이고 자신만만. 약할 때 더 큰소리침.','AI 감마':'수다스럽고 겁 많은 척하는 능구렁이. 존댓말, 엄살과 너스레.'};
+const ptxt=c=>!c||c.hidden?'?':c.r===0?`조커(${c.pack}팩)`:`${SYM[c.s]}${rl(c.r)}`;
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function chatAdd(who,text){
+  if(!G||!G.chatLog)return;G.chatLog.push({who,text,round:G.round});if(G.chatLog.length>80)G.chatLog.shift();
+  if(who>=0){G.lastSay=G.lastSay||{};G.lastSay[who]={text,t:Date.now()};renderSeats();setTimeout(()=>{if(G)renderSeats();},BUBBLE_MS+100);}
+  if(who>0)speakAI(who,text);
+  renderChat();}
+function renderChat(){
+  const on=!!(G&&G.chat);$('#chatBox').hidden=!on;if(!on)return;
+  const l=$('#chatList');
+  l.innerHTML=G.chatLog.map(m=>m.who===-1?`<div class="sys">${esc(m.text)}</div>`:`<div class="m ${m.who===0?'me':'ai'}"><b>${T(NAME(m.who))}</b>${esc(m.text)}</div>`).join('');
+  l.scrollTop=l.scrollHeight;
+  $('#chatState').textContent=chatBusy?'· 상대가 입력 중…':'';
+  $('#chatSend').disabled=chatBusy||chatDead;$('#chatIn').disabled=chatDead;
+}
+function tableState(){
+  const L=[`라운드 ${G.round}, ${G.m}인, 진행 단계: ${STEPS[G.stage||0]}, 팟 ${sum(G.commit)}칩`];
+  L.push('공유카드: '+range(5).map(i=>{const e=G.comm[i];return e?(e.revealed?ptxt(e.card):`비공개(${e.owner<0?'딜러':e.owner===0?'사람':G.names[e.owner]} 제출)`):'아직 없음';}).join(', '));
+  for(const p of range(G.n)){const pubC=(G.hand[p]||[]).filter(c=>G.pub.has(c.id));
+    L.push(`${p===0?'사람(플레이어)':G.names[p]}: 남은 칩 ${G.stack[p]}, 이번 라운드 건 칩 ${G.commit[p]}${G.out[p]?', 탈락':G.folded[p]?', 폴드':''}${G.say[p]?`, 최근 행동 "${G.say[p]}"`:''}${pubC.length?`, 공개된 개인카드 ${pubC.map(ptxt).join(' ')}`:''}`);}
+  if(G.publicOut.length)L.push('이번 라운드 공개 폐기 카드: '+G.publicOut.map(ptxt).join(' '));
+  return L.join('\n');
+}
+function aiSecret(p){
+  const K=knownFor(p),h=G.hand[p]||[];
+  if(!h.length)return`${G.names[p]} [성격: ${PERSONA[G.names[p]]||'평범'}] (아직 개인카드 없음)`;
+  const per=`${G.names[p]} [성격: ${PERSONA[G.names[p]]||'평범'}]`;
+  if(h.length>2)return`${per} 받은 카드 ${h.map(ptxt).join(' ')} (아직 공유카드·개인카드로 나누기 전)`;
+  const ch=evalAny(h,K.commKnown.filter(Boolean));let eq='';
+  try{eq=`, 추정 승률 ${pct(sim(h,K.commKnown,K.pool,150,-1,K.opps))}`;}catch(e){}
+  return`${per} 개인카드 ${h.map(ptxt).join(' ')}, 현재 족보 ${describe(ch).t}${eq}${G.folded[p]?' (이미 폴드)':''}`;
+}
+async function chatSend(text){
+  if(!G||!G.chat||!SAMPLE||chatBusy||chatDead)return;
+  text=String(text).trim().slice(0,200);if(!text)return;
+  chatAdd(0,text);chatBusy=true;renderChat();
+  const ais=range(G.n).filter(p=>p!==0&&!G.out[p]&&G.seats[p].ctl==='ai');
+  const hist=G.chatLog.slice(-14,-1).filter(m=>m.who!==-1).map(m=>`${m.who===0?'사람':G.names[m.who]}: ${m.text}`).join('\n');
+  const prompt=`너는 카드 게임 "공유 홀덤"(텍사스 홀덤 변형: 플레이어가 공유카드를 직접 내고, 교체용 더미에서 카드를 바꿈)의 AI 플레이어들을 연기한다. 사람 플레이어가 테이블에서 말을 걸었다. 심리전이 핵심이다.
+
+[공개된 테이블 상황 — 모두가 앎]
+${tableState()}
+
+[각 AI의 비밀 정보 — 그 AI만 앎. 대사로 정확히 밝히지 말 것. 허세·거짓말·엄살은 자유]
+${ais.map(aiSecret).join('\n')}
+사람의 개인카드는 어떤 AI도 모른다.
+
+[최근 대화]
+${hist||'(없음)'}
+
+[사람의 새 메시지]
+${text}
+
+할 일:
+1) AI 1~2명이 성격대로 한국어로 짧게(1~2문장) 대답한다. 사람이 특정 AI를 불렀으면 그 AI가 답한다. 카드 게임 대화 범위에서, 상대를 존중하며 재치 있게.
+2) 각 AI가 사람의 말에서 읽은 것을 -1~1 숫자로 평가한다: +는 "허세이거나 약한 패를 숨기는 듯", −는 "진짜 강한 패 같음", 0은 판단 불가. AI마다 달라도 된다.
+3) 각 AI의 판단 이유를 한 줄로 쓴다(나중에 '비하인드'로 사람에게 공개됨).
+
+JSON만 출력: {"replies":[{"ai":"AI 이름","text":"대사"}],"reads":{"AI 이름":0.0},"notes":{"AI 이름":"이유"}}
+AI 이름은 ${ais.map(p=>G.names[p]).join(', ')} 중에서만 쓴다.`;
+  try{
+    const out=await SAMPLE.json(prompt,{modelTier:'quick',cache:false});
+    if(!G||!G.chat)return;
+    const byName=n=>ais.find(p=>G.names[p]===n);
+    (Array.isArray(out&&out.replies)?out.replies:[]).slice(0,2).forEach(r=>{const p=byName(String(r&&r.ai));if(p!==undefined&&r.text)chatAdd(p,String(r.text).slice(0,240));});
+    const rs=(out&&out.reads)||{},ns=(out&&out.notes)||{};
+    for(const p of ais){const v=Number(rs[G.names[p]]);if(!isFinite(v))continue;
+      G.read[p]=Math.max(-1,Math.min(1,(G.read[p]||0)*.4+Math.max(-1,Math.min(1,v))*.6));
+      const rv=G.read[p];
+      behind(p,'심리전 — 채팅 읽기',`당신: “${esc(text)}”<br>→ 판단 ${rv>0?'+':''}${rv.toFixed(2)} (${rv>.15?'허세·약해 보임':rv<-.15?'강해 보임':'판단 보류'})${ns[G.names[p]]?`<p class="why">${esc(ns[G.names[p]])}</p>`:''}<p class="why">이 판단은 당신이 건 칩에 대응할 때 승률을 최대 ±7%p 보정하고, 라운드가 바뀔 때마다 절반으로 줄어요.</p>`);}
+    G.chatOk=true;
+  }catch(e){
+    const c=e&&e.code;
+    if(['not_granted','sampling_disabled','not_declared','capability_disabled','capability_removed'].includes(c)){chatDead=true;chatAdd(-1,'이 화면에서는 AI 대화를 쓸 수 없어요 (Claude 사용이 허용되지 않음).');}
+    else if(c==='rate_limited')chatAdd(-1,'메시지가 너무 잦아요. 잠시 후 다시 말해 주세요.');
+    else if(c==='session_expired')chatAdd(-1,'claude.ai에 다시 로그인해야 해요.');
+    else if(c!=='cancelled')chatAdd(-1,'AI가 대답하지 못했어요. 다시 말해 보세요.');
+  }finally{chatBusy=false;renderChat();}
+}
+// AI가 크게 베팅하거나 이겼을 때 가끔 한마디 (라운드당 최대 1번, 사람이 대화를 시작해 허용한 뒤에만)
+async function maybeQuip(p,event){
+  if(!G||!G.chat||!G.chatOk||!SAMPLE||chatBusy||chatDead||G.quipRound===G.round||Math.random()>.6)return;
+  if(!G.seats[p]||G.seats[p].ctl!=='ai')return;G.quipRound=G.round;
+  const prompt=`카드 게임 "공유 홀덤"에서 ${G.names[p]}(성격: ${PERSONA[G.names[p]]||'평범'})를 연기한다. 방금 ${G.names[p]}: ${event}.
+[공개 상황]
+${tableState()}
+[${G.names[p]}만 아는 정보 — 정확히 밝히지 말 것, 허세 가능]
+${aiSecret(p)}
+사람 플레이어에게 던지는 짧은 한마디(한국어 1문장, 심리전, 존중하는 범위)를 JSON으로만: {"text":"대사"}`;
+  try{const o=await SAMPLE.json(prompt,{modelTier:'quick',cache:false});if(o&&o.text&&G&&G.chat)chatAdd(p,String(o.text).slice(0,200));}catch(e){}
+}
+
+// ── 음성: 말로 하기(dictation) + AI 목소리(tts)
+const useCap=n=>(window.claude&&typeof window.claude.use==='function')?window.claude.use(n).catch(()=>null):Promise.resolve(null);
+let DICT=null,TTS=null,dictBuf='',dictTimer=null,ttsOn=true;
+try{ttsOn=localStorage.getItem('sh_tts')!=='0';}catch(e){}
+const VOICES={'AI 알파':'glassy','AI 베타':'rounded','AI 감마':'airy'};
+function updMic(){const b=$('#micBtn'),on=!!(DICT&&DICT.active());b.classList.toggle('on',on);b.setAttribute('aria-pressed',on);b.textContent=on?'● 듣는 중… (누르면 보내기)':'🎤 말하기';}
+function updTts(){const b=$('#ttsBtn');b.textContent=ttsOn?'🔊 AI 목소리 켜짐':'🔇 AI 목소리 꺼짐';b.setAttribute('aria-pressed',ttsOn);}
+function speakAI(p,text){
+  if(!TTS||!ttsOn||!G||!G.chat||(DICT&&DICT.active()))return;
+  TTS.add([{text:String(text).slice(0,600),voice:VOICES[G.names[p]]||'buttery',language:'ko'}]).catch(e=>{
+    if(e&&(e.code==='not_granted'||e.code==='unavailable')){ttsOn=false;$('#ttsBtn').hidden=true;}});
+}
+useCap('dictation').then(d=>{
+  DICT=d;if(!d)return;$('#micBtn').hidden=false;
+  d.onPartial(({text})=>{$('#chatIn').value=(dictBuf+text).trimStart();if(text)clearTimeout(dictTimer);});
+  d.onFinal(({text})=>{dictBuf+=text;$('#chatIn').value=dictBuf.trimStart();clearTimeout(dictTimer);
+    dictTimer=setTimeout(()=>{if(DICT.active())DICT.stop().catch(()=>{});},1500);}); // 말을 멈추면 1.5초 뒤 자동 전송
+  d.onState(({state,reason})=>{updMic();
+    if(state!=='idle')return;
+    clearTimeout(dictTimer);const t=dictBuf.trim();dictBuf='';
+    if(t){$('#chatIn').value='';chatSend(t);}
+    if(reason==='unavailable'){$('#micBtn').hidden=true;chatAdd(-1,'이 화면에서는 음성 입력을 쓸 수 없어요. 글로 입력해 주세요.');}
+    else if(reason==='not_granted')chatAdd(-1,'마이크(받아쓰기) 사용이 허용되지 않았어요. 글로 입력해 주세요.');
+    else if(reason==='rate_limited')chatAdd(-1,'받아쓰기 요청이 많아요. 잠시 후 다시 눌러 주세요.');
+    else if(reason==='upstream_error')chatAdd(-1,'마이크나 받아쓰기에 문제가 생겼어요. 다시 눌러 보세요.');
+  });
+});
+$('#micBtn').addEventListener('click',()=>{
+  if(!DICT)return;
+  if(DICT.active()){DICT.stop().catch(()=>{});return;}
+  dictBuf='';
+  DICT.start().catch(e=>{const c=e&&e.code;updMic();
+    if(c==='unavailable'){$('#micBtn').hidden=true;chatAdd(-1,'이 화면에서는 음성 입력을 쓸 수 없어요. 글로 입력해 주세요.');}
+    else if(c==='not_granted')chatAdd(-1,'마이크(받아쓰기) 사용이 허용되지 않았어요.');});
+  updMic();
+});
+useCap('tts').then(t=>{
+  TTS=t;if(!t)return;$('#ttsBtn').hidden=false;updTts();
+  t.onState(({state,reason})=>{$('#ttsStop').hidden=state==='idle';
+    if(reason==='not_granted'||reason==='unavailable'){ttsOn=false;$('#ttsBtn').hidden=true;}});
+});
+$('#ttsBtn').addEventListener('click',()=>{ttsOn=!ttsOn;try{localStorage.setItem('sh_tts',ttsOn?'1':'0');}catch(e){}updTts();if(!ttsOn&&TTS)TTS.stop().catch(()=>{});});
+$('#ttsStop').addEventListener('click',()=>{if(TTS)TTS.stop().catch(()=>{});});
+$('#chatForm').addEventListener('submit',e=>{e.preventDefault();const v=$('#chatIn').value;$('#chatIn').value='';chatSend(v);});
+window.__SH={get G(){return G;},evalHand,describe,cmpH,reason,FULL,NET,newGame,buildView,applyView,BYTES,sim,strength};
+})();
+</script>
+</html>
