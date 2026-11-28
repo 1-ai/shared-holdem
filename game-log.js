@@ -1,0 +1,387 @@
+// game-log.js — 공유 홀덤 게임 기록(로그) 애드온
+// 원본 게임 파일을 고치지 않고, 게임이 내보내는 window.__SH(G 상태, evalHand, cmpH, describe, FULL)만 읽는다.
+//
+// 하는 일
+//  · 게임이 진행되는 동안 단계마다(개인카드 확정 / 1차 교체 후 / 중간 공개 후 / 최종 공개 후) 상태를 찍어 둔다.
+//  · 찍을 때마다 "그 플레이어가 그 시점에 정당하게 알 수 있었던 정보만으로" 승률과 메이드 확률을 모의 대결로 계산한다
+//    (게임의 AI·도우미와 같은 방식: 모르는 카드를 무작위로 채워 수백 번 대결).
+//  · 방장/AI 대전 화면에서는 모든 카드를 알기 때문에 "지금 쇼다운하면 누가 이기는지"(전지적 시점)도 함께 남긴다.
+//  · 라운드 결과, 칩 흐름, 진행 기록 문장을 모아 localStorage에 저장한다(최근 20게임).
+//  · 공정성: 진행 중인 게임의 기록은 잠가 두고, 게임이 끝난 뒤에만 볼 수 있다.
+(function () {
+  'use strict';
+  const KEY = 'sh_gamelog_v1', MAX_GAMES = 20, POLL_MS = 120;
+  const SNAP_STAGES = { 3: '개인카드 확정', 5: '1차 교체 후', 6: '중간 공개 후', 9: '최종 공개 후' };
+  const CAT = ['무효패', '조커 페널티', '하이카드', '원페어', '투페어', '트리플', '스트레이트', '플러시', '풀하우스', '포카드', '스트레이트 플러시', '로열 스트레이트 플러시', '파이브 카드', '조커 더블'];
+  const THR = [[3, '원페어 이상'], [4, '투페어 이상'], [5, '트리플 이상'], [6, '스트레이트 이상'], [7, '플러시 이상'], [8, '풀하우스 이상']];
+  const SYM = { S: '♠', H: '♥', D: '♦', C: '♣' }, RL = { 11: 'J', 12: 'Q', 13: 'K', 14: 'A' };
+  const COLORS = ['var(--me)', 'var(--ai)', '#2a9d6f', '#9b5de5'];
+  const range = n => [...Array(n).keys()];
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const pct = (x, d = 0) => x == null || isNaN(x) ? '–' : (x * 100).toFixed(d) + '%';
+
+  let SH = null, cur = null, lastKey = '', lastLogI = 0, prevStacks = null, viewThr = 4, viewTab = 'sum', viewId = null;
+  const jobs = []; let jobT = 0, saveT = 0;
+
+  // ───────── 저장소 ─────────
+  function loadAll() { try { const a = JSON.parse(localStorage.getItem(KEY) || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } }
+  function storeAll(list) {
+    for (let tries = 0; tries < MAX_GAMES; tries++) {
+      try { localStorage.setItem(KEY, JSON.stringify(list)); return true; }
+      catch (e) { const i = list.findIndex(g => !cur || g.id !== cur.id); if (i < 0 || list.length <= 1) return false; list.splice(i, 1); }
+    }
+    return false;
+  }
+  function saveNow() {
+    saveT = 0; if (!cur) return;
+    const list = loadAll().filter(g => g.id !== cur.id);
+    list.push(cur); while (list.length > MAX_GAMES) list.shift();
+    storeAll(list);
+  }
+  const saveSoon = () => { if (!saveT) saveT = setTimeout(saveNow, 400); };
+
+  // ───────── 카드·지식 ─────────
+  const cid = c => c && c.id >= 0 && !c.hidden ? c.id : -1;
+  // p 자리가 정당하게 아는 카드만 모은다 (게임의 knownFor와 같은 규칙)
+  function deckBlocks(G, p) {
+    if (G.mode === 'guest') return G.dblocks || [];
+    if (!G.dmeta || !G.binfo || !G.deck) return [];
+    const out = []; let b0 = null;
+    for (const c of G.deck) {
+      const m = G.dmeta.get(c.id), b = m ? m.b : 0;
+      if (!b0 || b0.b !== b) { b0 = { b, n: 0, size: (G.binfo[b] || {}).n, known: [] }; out.push(b0); }
+      b0.n++; if (m && (m.seen === 'all' || (Array.isArray(m.seen) && m.seen.includes(p)))) b0.known.push(c);
+    }
+    out.forEach(x => { x.intact = x.b > 0 && x.n === x.size; });
+    return out;
+  }
+  function knowFor(G, p) {
+    const ids = new Set(), add = c => { if (c && c.id >= 0 && !c.hidden) ids.add(c.id); };
+    (G.hand[p] || []).forEach(add);
+    if (G.rinfo && G.rinfo.discard) add(G.rinfo.discard[p]);
+    (G.publicOut || []).forEach(add);
+    const commKnown = range(5).map(i => { const e = G.comm[i]; if (!e || !e.card || e.card.hidden || e.card.id < 0) return null; if (e.owner === p || e.revealed) { add(e.card); return e.card; } return null; });
+    const opps = G.A.filter(q => q !== p && !G.folded[q]).map(q => (G.hand[q] || []).filter(c => c && c.id >= 0 && !c.hidden && G.pub && G.pub.has(c.id)));
+    opps.flat().forEach(add);
+    (G.pile || []).forEach(e => { if (e && e.card && (e.seen === 'all' || (Array.isArray(e.seen) && e.seen.includes(p)))) add(e.card); });
+    for (const b of deckBlocks(G, p)) if (b.intact) for (const c of b.known) add(c);
+    return { priv: (G.hand[p] || []).slice(), commKnown, opps, pool: SH.FULL.filter(c => !ids.has(c.id)) };
+  }
+  // 상대 개인카드 추정: 무작위 3장 중 좋은 2장을 고른다고 가정 (게임의 oppPriv와 같음)
+  function oppPriv(draw, fixed) {
+    if (fixed && fixed.length >= 2) return fixed.slice(0, 2);
+    if (fixed && fixed.length === 1) { const x = draw(true), y = draw(true); return [fixed[0], x.r === fixed[0].r || (x.r >= y.r && y.r !== fixed[0].r) ? x : y]; }
+    const a = [draw(true), draw(true), draw(true)];
+    if (a[0].r === a[1].r) return [a[0], a[1]]; if (a[0].r === a[2].r) return [a[0], a[2]]; if (a[1].r === a[2].r) return [a[1], a[2]];
+    a.sort((x, y) => y.r - x.r); return [a[0], a[1]];
+  }
+  // 모의 대결: 승률 + 내 최종 족보 분포 (교체는 더 없다고 가정)
+  function simulate(K, n) {
+    const pool = K.pool, N = pool.length, used = new Uint8Array(N), touched = []; let sc = 0; const dist = new Array(CAT.length).fill(0);
+    const draw = noJ => {
+      for (let t = 0; t < 300; t++) { const k = (Math.random() * N) | 0; if (used[k] || (noJ && pool[k].r === 0)) continue; used[k] = 1; touched.push(k); return pool[k]; }
+      for (let k = 0; k < N; k++) if (!used[k] && !(noJ && pool[k].r === 0)) { used[k] = 1; touched.push(k); return pool[k]; }
+      return pool[0];
+    };
+    for (let i = 0; i < n; i++) {
+      const comm = K.commKnown.map(c => c || draw(false));
+      const a = SH.evalHand(K.priv, comm); dist[a.cat] = (dist[a.cat] || 0) + 1;
+      let best = null, ties = 0;
+      for (const f of K.opps) { const o = SH.evalHand(oppPriv(draw, f), comm), c = best ? SH.cmpH(o, best) : 1; if (c > 0) { best = o; ties = 1; } else if (c === 0) ties++; }
+      const c = best ? SH.cmpH(a, best) : 1; sc += c > 0 ? 1 : c === 0 ? 1 / (ties + 1) : 0;
+      for (const k of touched) used[k] = 0; touched.length = 0;
+    }
+    return { eq: Math.round(sc / n * 1000), dist: dist.map(x => Math.round(x * 1000 / n)) };
+  }
+  function runJobs() {
+    jobT = 0; const t0 = performance.now();
+    while (jobs.length && performance.now() - t0 < 40) { const j = jobs.shift(); try { j(); } catch (e) { console.error('[game-log]', e); } }
+    if (jobs.length) jobT = setTimeout(runJobs, 0); else saveSoon();
+  }
+  const queue = f => { jobs.push(f); if (!jobT) jobT = setTimeout(runJobs, 0); };
+
+  // ───────── 기록 ─────────
+  const isFull = G => G.mode !== 'guest';
+  function startGame(G) {
+    if (cur && !cur.over) { cur.quit = true; saveNow(); }
+    cur = { v: 1, id: G.gid + '-' + Date.now().toString(36), gid: G.gid, t0: Date.now(), t1: null, mode: G.mode, full: isFull(G), n: G.n, N: G.N,
+      names: (G.names || []).slice(), over: false, winner: null, rounds: [], chips: [range(G.n).map(() => G.N)] };
+    lastKey = ''; lastLogI = 0; prevStacks = range(G.n).map(() => G.N);
+    if (G.mode === 'guest' && G.stack && G.round > 1) { prevStacks = G.stack.slice(); cur.chips = [G.stack.slice()]; cur.joinedLate = true; }
+  }
+  function roundRec(G) {
+    let r = cur.rounds[cur.rounds.length - 1];
+    if (!r || r.r !== G.round) {
+      r = { r: G.round, A: (G.A || []).slice(), stack0: (isFull(G) && G.stack0 ? G.stack0 : prevStacks).slice(), snaps: [], res: null, log: [] };
+      cur.rounds.push(r);
+    }
+    return r;
+  }
+  function logText(html) {
+    const t = String(html).replace(/<[^>]*>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+    return t.replace(/⟦(\d)⟧/g, (m, d) => '⟦' + d + '⟧');
+  }
+  function pullLogs(G) {
+    const L = G.log || []; let target = cur.rounds[cur.rounds.length - 1];
+    for (const l of L) {
+      if (!l || l.i <= lastLogI) continue; lastLogI = l.i;
+      if (l.cls === 'round' || !target) target = roundRec(G);
+      target.log.push([l.cls || '', logText(l.html), l.only === undefined ? null : l.only]);
+      if (target.log.length > 120) target.log.shift();
+    }
+  }
+  function snapshot(G, st) {
+    const r = roundRec(G), full = isFull(G), live = G.A.filter(p => !G.folded[p]);
+    if (live.length < 2) return;
+    const s = { st, comm: G.comm.map(e => [cid(e.card), e.owner, e.revealed ? 1 : 0]), hands: G.hand.map(h => (h || []).map(cid)), folded: G.folded.slice(),
+      pot: (G.commit || []).reduce((a, b) => a + b, 0), v: {}, god: null };
+    if (full && G.comm.length >= 5) {
+      const comm = G.comm.map(e => e.card), hs = {};
+      for (const p of G.A) hs[p] = SH.evalHand(G.hand[p], comm);
+      let best = null; for (const p of live) if (!best || SH.cmpH(hs[p], best) > 0) best = hs[p];
+      s.god = { cat: G.A.map(p => [p, hs[p].cat, SH.describe(hs[p]).t]), lead: live.filter(p => SH.cmpH(hs[p], best) === 0) };
+    }
+    r.snaps.push(s);
+    const who = full ? live : live.filter(p => p === 0);
+    for (const p of who) { const K = knowFor(G, p); s.v[p] = { kc: K.commKnown.filter(Boolean).length }; queue(() => { Object.assign(s.v[p], simulate(K, full ? 500 : 700)); }); }
+  }
+  function result(G) {
+    const r = roundRec(G), full = isFull(G), sd = G.showdown;
+    const won = full && G.won ? G.won.slice() : sd && sd.won ? sd.won.slice() : null;
+    const delta = range(G.n).map(p => (G.stack[p] || 0) - (r.stack0[p] || 0));
+    const fin = range(G.n).map(() => null);
+    if (full && G.comm.length >= 5) { const comm = G.comm.map(e => e.card); for (const p of G.A) { const h = SH.evalHand(G.hand[p], comm); fin[p] = [h.cat, SH.describe(h).t]; } }
+    else if (sd && sd.h) { for (const p of sd.L || []) if (sd.h[p]) fin[p] = [sd.h[p].cat, SH.describe(sd.h[p]).t]; }
+    r.res = { won, delta, win: range(G.n).map(p => won ? won[p] > 0 : delta[p] > 0), sd: !!sd, L: sd ? (sd.L || []).slice() : [], fin, folded: G.folded.slice(),
+      hands: G.hand.map(h => (h || []).map(cid)), comm: G.comm.map(e => [cid(e.card), e.owner]), stack: G.stack.slice(), msg: logText(G.lastMsg || '') };
+    prevStacks = G.stack.slice(); cur.chips.push(G.stack.slice()); saveSoon();
+  }
+  function tick() {
+    try {
+      SH = window.__SH; const G = SH && SH.G;
+      if (!G || !G.gid || !Array.isArray(G.hand)) return;
+      if (!cur || cur.gid !== G.gid) startGame(G);
+      pullLogs(G);
+      if (G.round > 0) {
+        const key = G.round + '|' + G.stage;
+        if (key !== lastKey) { lastKey = key; roundRec(G); if (SNAP_STAGES[G.stage]) snapshot(G, G.stage); else if (G.stage === 10) result(G); }
+      }
+      if (G.ui && G.ui.phase === 'over' && !cur.over) {
+        cur.over = true; cur.t1 = Date.now(); cur.winner = G.ui.winner === undefined ? null : G.ui.winner; saveSoon(); flagBtn(true);
+      }
+    } catch (e) { console.error('[game-log]', e); }
+  }
+
+  // ───────── 통계 ─────────
+  const lbl = (g, p) => p === 0 ? (g.names[0] && g.names[0] !== '당신' ? `당신(${g.names[0]})` : '당신') : (g.names[p] || `자리 ${p + 1}`);
+  const aggKey = (g, p) => p === 0 ? '당신' : (g.names[p] || `자리 ${p + 1}`);
+  function statsFor(g, p, thr) {
+    const o = { played: 0, won: 0, sd: 0, sdWon: 0, fold: 0, madeN: 0, made: 0, eqF: [], eqL: [], brier: [], net: 0, cats: {}, pmade: [] };
+    for (const r of g.rounds) {
+      if (!r.res || !r.A.includes(p)) continue;
+      const w = r.res.win[p] ? 1 : 0; o.played++; o.won += w;
+      if (r.res.sd && r.res.L.includes(p)) { o.sd++; o.sdWon += w; }
+      if (r.res.folded[p]) o.fold++;
+      const f = r.res.fin[p]; if (f) { o.madeN++; if (f[0] >= thr) o.made++; o.cats[f[0]] = (o.cats[f[0]] || 0) + 1; }
+      const vs = r.snaps.filter(s => s.v[p] && s.v[p].eq != null);
+      if (vs.length) {
+        o.eqF.push(vs[0].v[p].eq / 1000); o.eqL.push(vs[vs.length - 1].v[p].eq / 1000);
+        const d = vs[0].v[p].dist; if (d) o.pmade.push(d.reduce((t, x, c) => t + (c >= thr ? x : 0), 0) / 1000);
+      }
+      for (const s of vs) o.brier.push(Math.pow(s.v[p].eq / 1000 - w, 2));
+    }
+    const last = g.chips[g.chips.length - 1]; o.net = last ? (last[p] || 0) - (g.chips[0][p] || 0) : 0; o.final = last ? last[p] : null;
+    const avg = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
+    Object.assign(o, { winR: o.played ? o.won / o.played : null, sdR: o.sd ? o.sdWon / o.sd : null, foldR: o.played ? o.fold / o.played : null,
+      madeR: o.madeN ? o.made / o.madeN : null, eqFA: avg(o.eqF), eqLA: avg(o.eqL), brierA: avg(o.brier), pmadeA: avg(o.pmade) });
+    return o;
+  }
+
+  // ───────── 화면 ─────────
+  const card = id => { if (id == null || id < 0) return '<span class="glc q">?</span>'; const c = SH.FULL[id]; if (!c) return '?';
+    if (c.r === 0) return `<span class="glc j">조커${c.pack}</span>`; return `<span class="glc${c.s === 'H' || c.s === 'D' ? ' r' : ''}">${SYM[c.s]}${RL[c.r] || c.r}</span>`; };
+  const names = (g, t) => esc(t).replace(/⟦0⟧가/g, '당신이').replace(/⟦0⟧는/g, '당신은').replace(/⟦(\d)⟧/g, (m, d) => esc(+d === 0 ? '당신' : lbl(g, +d)));
+  const gameTitle = g => { const d = new Date(g.t0); const ds = `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    const mode = g.mode === 'ai' ? 'AI 대전' : g.mode === 'online' ? '온라인(방장)' : '온라인(참가)';
+    const st = !g.over ? (cur && g.id === cur.id ? '진행 중' : '중단됨') : g.winner != null && g.winner >= 0 ? `승자 ${lbl(g, g.winner)}` : '종료';
+    return `${ds} · ${g.n}인 ${mode} · ${g.rounds.length}라운드 · ${st}`; };
+  function chipChart(g) {
+    const S = g.chips; if (S.length < 2) return '';
+    const W = 640, H = 200, pl = 34, pr = 10, pt = 10, pb = 24, maxY = Math.max(1, ...S.flat());
+    const x = i => pl + (W - pl - pr) * i / (S.length - 1), y = v => pt + (H - pt - pb) * (1 - v / maxY);
+    let h = `<svg class="glchart" viewBox="0 0 ${W} ${H}" role="img" aria-label="라운드별 칩 흐름">`;
+    for (const t of [0, .5, 1]) { const v = Math.round(maxY * t); h += `<line x1="${pl}" x2="${W - pr}" y1="${y(v)}" y2="${y(v)}" class="grid"/><text x="${pl - 4}" y="${y(v) + 4}" text-anchor="end">${v}</text>`; }
+    const step = Math.max(1, Math.ceil((S.length - 1) / 10));
+    for (let i = 0; i < S.length; i += step) h += `<text x="${x(i)}" y="${H - 6}" text-anchor="middle">${i === 0 ? '시작' : 'R' + i}</text>`;
+    for (let p = 0; p < g.n; p++) h += `<polyline fill="none" stroke="${COLORS[p % 4]}" stroke-width="${p === 0 ? 3 : 2}" points="${S.map((r, i) => `${x(i).toFixed(1)},${y(r[p] || 0).toFixed(1)}`).join(' ')}"/>`;
+    h += '</svg><div class="gllegend">' + range(g.n).map(p => `<span><i style="background:${COLORS[p % 4]}"></i>${esc(lbl(g, p))}</span>`).join('') + '</div>';
+    return h;
+  }
+  const thrName = () => (THR.find(t => t[0] === viewThr) || THR[1])[1];
+  function sumTab(g) {
+    const rows = range(g.n).map(p => [p, statsFor(g, p, viewThr)]);
+    let h = `<p class="muted">${esc(gameTitle(g))}${g.full ? '' : ' · 참가자 화면 기록이라 다른 사람의 카드와 예측은 쇼다운에서 드러난 것만 있어요.'}</p>`;
+    h += '<h3>칩 흐름</h3>' + chipChart(g);
+    h += `<h3>플레이어별 성적</h3><div class="glscroll"><table class="gltable"><thead><tr><th>플레이어</th><th>최종 칩</th><th>라운드 승률</th><th>쇼다운 승률</th><th>폴드율</th><th>메이드율<br><small>${esc(thrName())}</small></th><th>예상 메이드<br><small>첫 시점</small></th><th>예측 승률<br><small>첫 시점 평균</small></th><th>예측 승률<br><small>마지막 시점</small></th><th>운<br><small>실제−예측</small></th><th>예측 오차</th></tr></thead><tbody>`;
+    for (const [p, o] of rows) {
+      const luck = o.winR != null && o.eqFA != null ? o.winR - o.eqFA : null;
+      h += `<tr><th style="color:${COLORS[p % 4]}">${esc(lbl(g, p))}</th><td>${o.final ?? '–'} <small class="muted">(${o.net >= 0 ? '+' : ''}${o.net})</small></td>
+        <td>${pct(o.winR)} <small class="muted">${o.won}/${o.played}</small></td><td>${pct(o.sdR)} <small class="muted">${o.sdWon}/${o.sd}</small></td><td>${pct(o.foldR)}</td>
+        <td>${pct(o.madeR)} <small class="muted">${o.made}/${o.madeN}</small></td><td>${pct(o.pmadeA)}</td><td>${pct(o.eqFA)}</td><td>${pct(o.eqLA)}</td>
+        <td class="${luck > .02 ? 'up' : luck < -.02 ? 'down' : ''}">${luck == null ? '–' : (luck >= 0 ? '+' : '') + (luck * 100).toFixed(0) + '%p'}</td><td>${o.brierA == null ? '–' : o.brierA.toFixed(3)}</td></tr>`;
+    }
+    h += '</tbody></table></div>';
+    const cats = [...new Set(rows.flatMap(([, o]) => Object.keys(o.cats).map(Number)))].sort((a, b) => b - a);
+    if (cats.length) {
+      h += `<h3>라운드 끝 족보 분포</h3><div class="glscroll"><table class="gltable"><thead><tr><th>족보</th>${rows.map(([p]) => `<th>${esc(lbl(g, p))}</th>`).join('')}</tr></thead><tbody>`;
+      for (const c of cats) h += `<tr><th>${CAT[c] || c}</th>${rows.map(([, o]) => `<td>${o.cats[c] || 0}</td>`).join('')}</tr>`;
+      h += '</tbody></table></div>';
+    }
+    return h + glossary();
+  }
+  function roundsTab(g) {
+    if (!g.rounds.length) return '<p class="muted">기록된 라운드가 없어요.</p>';
+    return g.rounds.map(r => {
+      const res = r.res, A = r.A;
+      const head = res ? A.map(p => `${esc(lbl(g, p))} <b class="${res.delta[p] > 0 ? 'up' : res.delta[p] < 0 ? 'down' : ''}">${res.delta[p] > 0 ? '+' : ''}${res.delta[p]}</b>`).join(' · ') : '결과 없음';
+      let h = `<details class="bh-round"><summary>라운드 ${r.r}<small>${head}${res ? (res.sd ? ' · 쇼다운' : ' · 폴드로 끝남') : ''}</small></summary>`;
+      if (r.snaps.length) {
+        h += `<div class="glscroll"><table class="gltable glr"><thead><tr><th></th>${r.snaps.map(s => `<th>${SNAP_STAGES[s.st] || '단계 ' + s.st}<br><small class="muted">팟 ${s.pot}</small></th>`).join('')}<th>결과</th></tr></thead><tbody>`;
+        h += `<tr><th>공유카드</th>${r.snaps.map(s => `<td>${s.comm.map(e => `<span class="${e[2] ? '' : 'hid'}">${card(e[0])}</span>`).join('')}</td>`).join('')}<td>${res ? res.comm.map(e => card(e[0])).join('') : ''}</td></tr>`;
+        for (const p of A) {
+          h += `<tr><th style="color:${COLORS[p % 4]}">${esc(lbl(g, p))}</th>`;
+          for (const s of r.snaps) {
+            if (s.folded[p]) { h += '<td class="muted">폴드</td>'; continue; }
+            const v = s.v[p], gd = s.god && s.god.cat.find(x => x[0] === p), lead = s.god && s.god.lead.includes(p);
+            const made = v && v.dist ? v.dist.reduce((t, x, c) => t + (c >= viewThr ? x : 0), 0) / 1000 : null;
+            h += `<td><div>${(s.hands[p] || []).map(card).join('')}</div>${v && v.eq != null ? `<div>예측 승률 <b>${pct(v.eq / 1000)}</b></div><div class="muted">메이드 ${pct(made)} · 아는 공유 ${v.kc}/5</div>` : v ? '<div class="muted">계산 중…</div>' : ''}${gd ? `<div class="${lead ? 'lead' : 'muted'}">${lead ? '★ ' : ''}${esc(gd[2])}</div>` : ''}</td>`;
+          }
+          if (res) { const f = res.fin[p]; h += `<td><div>${(res.hands[p] || []).map(card).join('')}</div>${f ? `<div>${esc(f[1])}</div>` : ''}<div class="${res.win[p] ? 'up' : 'muted'}">${res.folded[p] ? '폴드' : res.win[p] ? '승리' : '패배'}${res.won && res.won[p] ? ` +${res.won[p]}` : ''}</div></td>`; }
+          else h += '<td></td>';
+          h += '</tr>';
+        }
+        h += '</tbody></table></div><p class="hint muted">예측 승률·메이드: 그 플레이어가 그때 알 수 있던 카드만으로 계산 (교체 없이 지금 패로 끝까지 간다고 가정). ★: 모든 카드를 아는 시점에서 지금 쇼다운하면 이기는 사람.</p>';
+      } else h += '<p class="muted">이 라운드는 단계별 기록이 없어요 (첫 베팅 전에 끝났거나 중간에 참가함).</p>';
+      if (res && res.msg) h += `<p>${names(g, res.msg)}</p>`;
+      if (r.log.length) h += `<details><summary>진행 기록 ${r.log.length}줄</summary><ul class="hist">${r.log.map(l => `<li class="${esc(l[0])}">${names(g, l[1])}${l[2] != null ? ` <small class="muted">(${esc(lbl(g, l[2]))}만 봄)</small>` : ''}</li>`).join('')}</ul></details>`;
+      return h + '</details>';
+    }).join('');
+  }
+  function allTab() {
+    const games = loadAll().filter(g => g.over || !cur || g.id !== cur.id), agg = {};
+    for (const g of games) for (let p = 0; p < g.n; p++) {
+      const k = aggKey(g, p), o = statsFor(g, p, viewThr), a = agg[k] || (agg[k] = { games: 0, gw: 0, played: 0, won: 0, sd: 0, sdWon: 0, fold: 0, madeN: 0, made: 0, eq: [], brier: [], net: 0 });
+      a.games++; if (g.over && g.winner === p) a.gw++;
+      a.played += o.played; a.won += o.won; a.sd += o.sd; a.sdWon += o.sdWon; a.fold += o.fold; a.madeN += o.madeN; a.made += o.made; a.net += o.net;
+      a.eq.push(...o.eqF); a.brier.push(...o.brier);
+    }
+    const ks = Object.keys(agg).sort((a, b) => a === '당신' ? -1 : b === '당신' ? 1 : a.localeCompare(b));
+    if (!ks.length) return '<p class="muted">끝난 게임 기록이 아직 없어요.</p>';
+    const avg = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
+    let h = `<p class="muted">이 브라우저에 저장된 게임 ${games.length}개를 이름별로 합친 장기 성적이에요. (최근 ${MAX_GAMES}게임까지 저장)</p>
+      <div class="glscroll"><table class="gltable"><thead><tr><th>플레이어</th><th>게임</th><th>최종 우승</th><th>라운드 승률</th><th>쇼다운 승률</th><th>폴드율</th><th>메이드율<br><small>${esc(thrName())}</small></th><th>평균 예측 승률</th><th>운<br><small>실제−예측</small></th><th>예측 오차</th><th>라운드당 칩</th></tr></thead><tbody>`;
+    for (const k of ks) {
+      const a = agg[k], wr = a.played ? a.won / a.played : null, eq = avg(a.eq), luck = wr != null && eq != null ? wr - eq : null;
+      h += `<tr><th>${esc(k)}</th><td>${a.games}</td><td>${a.gw}</td><td>${pct(wr)} <small class="muted">${a.won}/${a.played}</small></td><td>${pct(a.sd ? a.sdWon / a.sd : null)}</td><td>${pct(a.played ? a.fold / a.played : null)}</td>
+        <td>${pct(a.madeN ? a.made / a.madeN : null)}</td><td>${pct(eq)}</td><td class="${luck > .02 ? 'up' : luck < -.02 ? 'down' : ''}">${luck == null ? '–' : (luck >= 0 ? '+' : '') + (luck * 100).toFixed(0) + '%p'}</td>
+        <td>${avg(a.brier) == null ? '–' : avg(a.brier).toFixed(3)}</td><td>${a.played ? (a.net / a.played >= 0 ? '+' : '') + (a.net / a.played).toFixed(2) : '–'}</td></tr>`;
+    }
+    return h + '</tbody></table></div>' + glossary();
+  }
+  function glossary() {
+    return `<details class="glgloss"><summary>지표 설명</summary><dl class="kv">
+      <dt>라운드 승률</dt><dd>참여한 라운드 중 팟을 (일부라도) 가져간 비율</dd>
+      <dt>쇼다운 승률</dt><dd>끝까지 가서 패를 깐 라운드 중 이긴 비율</dd>
+      <dt>메이드율</dt><dd>라운드가 끝났을 때 그 사람의 개인카드 + 공유카드 5장이 고른 족보(${esc(thrName())}) 이상이었던 비율. 폴드한 판도 마지막 개인카드로 계산 (방장·AI 대전 화면에서만 전부 계산 가능)</dd>
+      <dt>예상 메이드</dt><dd>개인카드를 확정한 직후, 그 사람이 아는 카드만으로 계산한 "고른 족보 이상이 될 확률"의 평균</dd>
+      <dt>예측 승률</dt><dd>그 시점에 그 사람이 정당하게 알 수 있던 정보(내 카드, 내가 낸·공개된 공유카드, 공개 폐기 카드, 추적 가능한 더미 카드)만으로 모의 대결 500번을 돌린 승률. 게임의 AI·도우미와 같은 방식</dd>
+      <dt>운 (실제−예측)</dt><dd>실제 라운드 승률에서 첫 시점 예측 승률 평균을 뺀 값. +면 기대보다 많이 이김(운이 좋았거나 베팅을 잘함), −면 그 반대</dd>
+      <dt>예측 오차</dt><dd>브라이어 점수: 각 시점 예측 승률과 실제 결과(이김 1, 짐 0) 차이의 제곱 평균. 낮을수록 예측이 정확. 아무것도 모를 때(50%)가 0.25</dd>
+      <dt>★ 현재 앞섬</dt><dd>모든 카드를 아는 시점(게임 후)에서 봤을 때, 그 단계에서 바로 쇼다운했다면 이기는 사람</dd>
+    </dl></details>`;
+  }
+  function render() {
+    const body = document.getElementById('glBody'); if (!body) return;
+    const games = loadAll(); if (cur && !games.some(g => g.id === cur.id)) games.push(cur);
+    games.sort((a, b) => b.t0 - a.t0);
+    if (!viewId || !games.some(g => g.id === viewId)) viewId = (games.find(g => g.over || !cur || g.id !== cur.id) || games[0] || {}).id || null;
+    const g0 = games.find(g => g.id === viewId); const g = g0 && cur && g0.id === cur.id ? cur : g0;
+    let h = `<h2>게임 로그</h2><div class="glbar"><select id="glSel" aria-label="게임 고르기">${games.map(x => `<option value="${esc(x.id)}"${x.id === viewId ? ' selected' : ''}>${esc(gameTitle(x))}</option>`).join('') || '<option>기록 없음</option>'}</select>
+      <label>메이드 기준 <select id="glThr">${THR.map(([v, t]) => `<option value="${v}"${v === viewThr ? ' selected' : ''}>${t}</option>`).join('')}</select></label></div>
+      <div class="modes gltabs" role="tablist">${[['sum', '이 게임 요약'], ['rounds', '라운드별'], ['all', '장기 통계']].map(([k, t]) => `<button type="button" data-gltab="${k}" class="${viewTab === k ? 'on' : ''}" role="tab" aria-selected="${viewTab === k}">${t}</button>`).join('')}</div>`;
+    if (viewTab === 'all') h += allTab();
+    else if (!g) h += '<p class="muted">아직 기록된 게임이 없어요. 게임을 시작하면 자동으로 기록돼요.</p>';
+    else if (cur && g.id === cur.id && !g.over) h += `<p class="gllock">이 게임은 아직 진행 중이에요 (${g.rounds.length}라운드째). 공정성을 위해 <b>게임이 끝나면</b> 카드와 승률 기록을 볼 수 있어요.<br><span class="muted">지난 게임은 위에서 골라서 지금도 볼 수 있어요.</span></p>`;
+    else h += viewTab === 'sum' ? sumTab(g) : roundsTab(g);
+    body.innerHTML = h;
+    const sel = document.getElementById('glSel'); if (sel) sel.onchange = () => { viewId = sel.value; render(); };
+    const thr = document.getElementById('glThr'); if (thr) thr.onchange = () => { viewThr = +thr.value; render(); };
+    body.querySelectorAll('[data-gltab]').forEach(b => b.onclick = () => { viewTab = b.dataset.gltab; render(); });
+    const ex = document.getElementById('glExport'), del = document.getElementById('glDel');
+    if (ex) ex.disabled = !g || (cur && g.id === cur.id && !g.over);
+    if (del) del.disabled = !g || (cur && g.id === cur.id);
+  }
+  function exportGame() {
+    const g = loadAll().find(x => x.id === viewId) || (cur && cur.id === viewId ? cur : null); if (!g) return;
+    const blob = new Blob([JSON.stringify(g, null, 1)], { type: 'application/json' }), a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = `shared-holdem-${new Date(g.t0).toISOString().slice(0, 16).replace(/[:T]/g, '-')}.json`;
+    document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }
+  function deleteGame() {
+    if (!viewId || (cur && viewId === cur.id)) return;
+    if (!confirm('이 게임 기록을 지울까요? 되돌릴 수 없어요.')) return;
+    storeAll(loadAll().filter(g => g.id !== viewId)); viewId = null; render();
+  }
+  function flagBtn(on) { const b = document.getElementById('glBtn'); if (b) b.classList.toggle('primary', !!on); }
+
+  function mount() {
+    const css = document.createElement('style');
+    css.textContent = `
+#glDlg{max-width:1000px}
+#glDlg .rules{max-height:80vh}
+.glbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:4px 0 10px}
+.glbar select{font:inherit;padding:6px 8px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg);max-width:100%}
+.glbar label{display:flex;gap:6px;align-items:center;font-size:13px}
+.gltabs{margin-bottom:8px}
+.glscroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
+.gltable{border-collapse:collapse;font-size:12.5px;width:100%;min-width:560px}
+.gltable th,.gltable td{border-bottom:1px solid var(--line);padding:5px 6px;text-align:left;vertical-align:top}
+.gltable thead th{font-size:11.5px;color:var(--muted);font-weight:500}
+.gltable small{font-size:10.5px}
+.glr td{min-width:120px}
+.glc{display:inline-block;font-weight:700;margin-right:3px;padding:0 3px;border:1px solid var(--line);border-radius:4px;background:var(--bg);font-size:12px;white-space:nowrap}
+.glc.r{color:#c0392b}.glc.j{color:var(--brass)}.glc.q{color:var(--muted)}
+.hid .glc{opacity:.55;border-style:dashed}
+.up{color:#2a9d6f;font-weight:700}.down{color:var(--danger);font-weight:700}
+.lead{color:var(--brass);font-weight:700}
+.glchart{width:100%;height:auto;display:block}
+.glchart line.grid{stroke:var(--line);stroke-width:1}
+.glchart text{fill:var(--muted);font-size:11px}
+.gllegend{display:flex;gap:12px;flex-wrap:wrap;font-size:12px;margin:4px 0 8px}
+.gllegend i{display:inline-block;width:12px;height:3px;border-radius:2px;margin-right:5px;vertical-align:middle}
+.gllock{padding:14px;border:1px dashed var(--line);border-radius:10px}
+.glgloss{margin-top:14px;font-size:13px}.glgloss summary{cursor:pointer;font-weight:700}
+.glgloss .kv{margin-top:8px}
+#glDlg .foot{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
+@media (max-width:600px){#glDlg{width:calc(100% - 16px)}}`;
+    document.head.appendChild(css);
+    const dlg = document.createElement('dialog'); dlg.id = 'glDlg';
+    dlg.innerHTML = `<div class="rules" id="glBody"></div><div class="foot"><button type="button" id="glExport">기록 파일로 저장</button><button type="button" id="glDel" class="danger">이 기록 삭제</button><button class="primary" type="button" id="glClose">닫기</button></div>`;
+    document.body.appendChild(dlg);
+    document.getElementById('glClose').onclick = () => dlg.close();
+    document.getElementById('glExport').onclick = exportGame;
+    document.getElementById('glDel').onclick = deleteGame;
+    const btn = document.createElement('button'); btn.type = 'button'; btn.id = 'glBtn'; btn.textContent = '게임 로그';
+    btn.onclick = () => { if (cur && cur.over) viewId = cur.id; flagBtn(false); render(); dlg.showModal(); };
+    const hb = document.querySelector('.hbtns'), rb = document.getElementById('rulesBtn');
+    if (hb) hb.insertBefore(btn, rb && rb.parentNode === hb ? rb : null);
+  }
+
+  function init() {
+    if (!window.__SH || !window.__SH.evalHand || !window.__SH.FULL) return; // 게임 구조가 바뀌면 조용히 빠진다
+    SH = window.__SH; mount(); setInterval(tick, POLL_MS);
+    window.addEventListener('pagehide', () => { if (cur) saveNow(); });
+    window.__SH_LOG = { get cur() { return cur; }, loadAll, statsFor, render };
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
+})();

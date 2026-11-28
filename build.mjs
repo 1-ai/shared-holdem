@@ -20,6 +20,7 @@ const head = `<!doctype html>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%231d5c43'/%3E%3Ctext x='32' y='46' font-size='40' text-anchor='middle' fill='%23fff'%3E%E2%99%A0%3C/text%3E%3C/svg%3E">
 <script src="${PEERJS}" crossorigin="anonymous"></script>
 <script src="room-shim.js"></script>
+<script src="game-log.js" defer></script>
 `;
 
 // claude.ai 전용 안내 문구를 웹용으로 바꾼다 (문구가 바뀌어 못 찾으면 경고만)
