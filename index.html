@@ -371,6 +371,12 @@ dialog::backdrop{background:rgba(5,15,10,.6)}
       <li>제3차 베팅 (선 기준 두 번째 다음 자리부터). 2인은 체크 금지, 3·4인은 앞선 두 베팅에서 추가 베팅이 있었을 때만 체크 허용.</li>
       <li>쇼다운 → 칩 정산 (사이드 팟) → 칩 0인 플레이어 탈락 → 선플레이어 이동.</li>
     </ol>
+    <h3>일반 더미 (묶음 섞기)</h3>
+    <ul>
+      <li>게임 시작 때 한 번만 전부 섞음. 그 뒤로 일반 더미 전체는 섞지 않고 <b>맨 위</b>부터 나눔.</li>
+      <li>라운드가 끝나면 그 라운드에 쓴 카드(공유카드·개인카드, 재혼합으로 돌아온 카드 포함)를 <b>그 묶음끼리만</b> 섞어 일반 더미 <b>맨 아래</b>에 넣음.</li>
+      <li>그래서 방금 나온 카드는 한동안 다시 나오지 않아요. 정확한 순서는 알 수 없어요.</li>
+    </ul>
     <h3>교체용 더미 (선입선출)</h3>
     <ul>
       <li>절대 섞지 않음. 받을 때는 맨 위, 버릴 때는 맨 아래. 라운드가 끝나도 유지.</li>
@@ -574,7 +580,7 @@ function newGame(cfg){
     resh:{announced:false,left:0,active:false},A:[],m:n,hand:range(n).map(()=>[]),comm:[],commit:Array(n).fill(0),bet:Array(n).fill(0),
     folded:Array(n).fill(false),say:Array(n).fill(''),showdown:null,publicOut:[],lastMsg:'',hist:[],
     rinfo:{discard:[],repl:[],repl2:[]},pub:new Set(),behind:[],log:[],logN:0,ui:{phase:'wait',sel:[]},rui:{},stage:0,
-    anyBet:false,check3:null,aiPlan:{},turn:-1,chat:!!cfg.chat,read:{},chatLog:[],chatOk:false,quipRound:0};
+    anyBet:false,check3:null,aiPlan:{},turn:-1,dmeta:new Map(),binfo:[{r:0,n:108}],mem:range(n).map(()=>({big:[],fc:0,ff:0})),style:{},lastRes:{},rAgg:{},stack0:Array(n).fill(cfg.N),chat:!!cfg.chat,read:{},chatLog:[],chatOk:false,quipRound:0};
   updHeader();
   log(`새 게임 — ${n}인 · 각자 ${cfg.N}칩. 첫 선플레이어(무작위): <b>${NAME(G.first)}</b>`,'sys');
   if(G.chat)G.chatLog.push({who:-1,text:'심리전 모드 — AI에게 말을 걸어 보세요. AI는 당신의 말투를 읽고, 자기도 허세를 부립니다.',round:0});
@@ -595,17 +601,19 @@ async function playRound(){
   G.hand=range(G.n).map(()=>[]);G.comm=[];G.commit.fill(0);G.bet.fill(0);G.folded=range(G.n).map(p=>!A.includes(p));G.say.fill('');
   G.showdown=null;G.publicOut=[];G.rinfo={discard:[],repl:[],repl2:[]};G.pub=new Set();G.anyBet=false;G.check3=null;G.aiPlan={};G.lastMsg='';G.turn=-1;
   G.behind.push({round:G.round,items:[],done:false,result:''});
+  G.rAgg={};G.stack0=G.stack.slice();updateStyles();
   if(G.read)for(const k in G.read)G.read[k]*=.5;
-  shuffle(G.deck);
   log(`<b>라운드 ${G.round}</b> · ${m}인 — 순서: ${A.map(NAME).join(' → ')}${G.resh.active?` · <b>재혼합 유예기간</b> (남은 ${G.resh.left}라운드)`:''}`,'round');
   for(const p of A)put(p,1);G.bet.fill(0);
   const ai=A.filter(p=>G.stack[p]===0);
   log(`기본 베팅: 각자 1칩${ai.length?` (${ai.map(NAME).join(', ')} 올인 상태로 참여)`:''}`);
   const deal={2:5,3:4,4:4}[m],sub={2:2,3:1,4:1}[m];
   for(const p of A)G.hand[p]=G.deck.splice(0,deal);
+
   if(m===2)G.comm.push({card:G.deck.shift(),owner:-1,revealed:true});
   else if(m===3){G.comm.push({card:G.deck.shift(),owner:-1,revealed:true});G.comm.push({card:G.deck.shift(),owner:-1,revealed:false});}
   else G.comm.push({card:G.deck.shift(),owner:-1,revealed:false});
+  A.forEach(p=>G.hand[p].forEach(c=>G.dmeta.delete(c.id)));G.comm.forEach(e=>G.dmeta.delete(e.card.id));
   log(`딜러 공유카드: ${G.comm.map((e,i)=>`제${i+1} ${e.revealed?cs(e.card):'비공개'}`).join(' · ')}`);
   G.stage=0;waitMsg('카드를 나눠주는 중…');await sleep(500);
 
@@ -675,9 +683,9 @@ async function betting(street,start){
   const canAct=p=>!G.folded[p]&&G.stack[p]>0,chk=street<3?true:G.check3;
   if(A.filter(canAct).length<=1){log(`${title} 생략 (베팅 가능한 플레이어 1명 이하)`,'sys');return{};}
   const order=rotFrom(A,A.indexOf(start));
-  let cur=0,lastInc=1,pos=0,a=null;const acted={},faced={};
+  let cur=0,lastInc=1,pos=0,a=null,nRaise=0;const acted={},faced={};
   const say=(p,t)=>{G.say[p]=t;log(`${NAME(p)}: ${t}`);
-    if(G.seats[p]&&G.seats[p].ctl==='ai'&&a&&a.why)behind(p,`${title} — ${t}`,`${a.why}<p class="why">${knownTxt(a.known)} · 승률은 모의 대결로 추정</p>`);
+    if(G.seats[p]&&G.seats[p].ctl==='ai'&&a&&a.why)behind(p,`${title} — ${t}`,`${a.why}<p class="why">${knownTxt(a.known,a.dk)} · 승률은 모의 대결로 추정</p>`);
     if(G.chat&&G.seats[p]&&G.seats[p].ctl==='ai'&&/^(레이즈|올인|베트)/.test(t)&&a&&a.add>=Math.max(3,sum(G.commit)*.4))maybeQuip(p,`${title}에서 "${t}"`);};
   for(let guard=0;guard<300;guard++){
     let p=-1;
@@ -686,15 +694,15 @@ async function betting(street,start){
     const toCall=Math.max(0,cur-G.bet[p]),others=A.filter(q=>q!==p&&canAct(q));
     const canRaise=others.length>0&&G.stack[p]>toCall&&(!acted[p]||cur-faced[p]>=lastInc);
     const ctx={street,toCall,canCheck:chk&&toCall===0,canRaise,stack:G.stack[p],minAdd:toCall===0?1:toCall+lastInc,
-      pot:sum(G.commit),myCommit:G.commit[p],maxCommit:Math.max(...G.commit),live:liveList().length};
-    a=normAct(await choose(p,'bet',{ctx}),ctx);
+      pot:sum(G.commit),myCommit:G.commit[p],maxCommit:Math.max(...G.commit),live:liveList().length,nRaise};
+    a=normAct(await choose(p,'bet',{ctx}),ctx);trackAct(p,a,ctx);
     pos=(pos+1)%order.length;
     if(a.type==='fold'){G.folded[p]=true;say(p,'폴드');render();const L=liveList();if(L.length===1){G.turn=-1;return{win:L[0]};}continue;}
     if(a.type==='check'){acted[p]=true;faced[p]=cur;say(p,'체크');continue;}
     if(a.type==='call'){const amt=put(p,toCall);acted[p]=true;faced[p]=cur;say(p,`콜 +${amt}${G.stack[p]===0?' (올인)':''} → 총 ${G.commit[p]}`);continue;}
     const add=a.add,nb=G.bet[p]+add;
     if(nb<=cur){const amt=put(p,add);acted[p]=true;faced[p]=cur;say(p,`콜 +${amt} (올인) → 총 ${G.commit[p]}`);continue;}
-    const inc=nb-cur;if(inc>=lastInc)lastInc=inc;
+    const inc=nb-cur;if(inc>=lastInc)lastInc=inc;nRaise++;
     put(p,add);cur=nb;acted[p]=true;faced[p]=cur;
     say(p,`${G.stack[p]===0?'올인':toCall>0?'레이즈':'베트'} +${add} → 총 ${G.commit[p]}`);
   }
@@ -704,7 +712,7 @@ async function betting(street,start){
 }
 function normAct(a,c){
   if(!a||typeof a!=='object')return{type:'fold'};
-  const keep={why:a.why,eq:a.eq,known:a.known};let t=a.type;
+  const keep={why:a.why,eq:a.eq,known:a.known,dk:a.dk};let t=a.type;
   if(t==='bet'||t==='raise'||t==='allin'){
     if(!c.canRaise)t=c.toCall>0?'call':'check';
     else{let add=t==='allin'?c.stack:Math.floor(+a.add||0);if(add<c.stack)add=Math.max(add,c.minAdd);add=Math.min(add,c.stack);
@@ -724,6 +732,7 @@ async function endFold(w){
   const total=sum(G.commit);G.stack[w]+=total;
   G.lastMsg=`다른 플레이어가 모두 폴드 — ${NAME(w)}가 팟 ${total}칩 획득`;
   G.stage=10;log(G.lastMsg,'win');G.won=range(G.n).map(p=>p===w?total:0);
+  noteResults(null,G.won);
   if(G.chat&&w!==0)maybeQuip(w,'다른 플레이어를 모두 폴드시키고 팟을 가져갔다');
 }
 function showdown(){
@@ -746,7 +755,7 @@ function showdown(){
     const sh=Math.floor(pt.amt/W.length);let rem=pt.amt-sh*W.length;
     W.forEach(p=>{won[p]+=sh+(rem>0?1:0);rem--;});pt.win=W;
   }
-  A.forEach(p=>{G.stack[p]+=won[p];});G.won=won;
+  A.forEach(p=>{G.stack[p]+=won[p];});G.won=won;noteResults(L,won);
   const pm=pots.map((pt,i)=>`${pots.length>1?(i===0?'메인 팟':`사이드 팟${pots.length>2?' '+i:''}`):'팟'} ${pt.amt}칩 → ${pt.win.map(NAME).join('·')}${pt.win.length>1?' (분배)':''}`).join(' · ');
   const desc=[];L.forEach(p=>{desc[p]=describe(h[p]);});
   const msg=pm;
@@ -782,8 +791,10 @@ async function afterRound(){
   return false;
 }
 function finishRound(){
-  for(let p=0;p<G.n;p++){G.deck.push(...G.hand[p]);G.hand[p]=[];}
-  G.comm.forEach(e=>G.deck.push(e.card));G.comm=[];
+  // 제38조(개정): 이번 라운드에 쓴 카드는 그 묶음끼리만 섞어 일반 더미 맨 아래로. 일반 더미 전체는 섞지 않음.
+  const sdL=G.showdown?G.showdown.L:[],blk=[];
+  for(let p=0;p<G.n;p++){for(const c of G.hand[p])blk.push({card:c,seen:G.pub.has(c.id)||sdL.includes(p)?'all':[p]});G.hand[p]=[];}
+  G.comm.forEach(e=>blk.push({card:e.card,seen:e.revealed||G.showdown?'all':e.owner>=0?[e.owner]:[]}));G.comm=[];
   G.showdown=null;G.say.fill('');G.pub=new Set();G.won=null;
   const thr=10*G.m+10;
   if(G.resh.announced){
@@ -791,16 +802,86 @@ function finishRound(){
     if(G.resh.left<=0){
       const old=G.pile.filter(e=>!e.grace);
       G.pile=G.pile.filter(e=>e.grace).map(e=>({...e,grace:false}));
-      G.deck.push(...old.map(e=>e.card));
+      old.forEach(e=>blk.push({card:e.card,seen:e.seen}));
       G.resh.announced=false;G.hist.push({round:G.round,kind:'resh',n:old.length});
       log(`교체용 더미 재혼합 — 예고 때부터 있던 카드 ${old.length}장을 일반 더미로 (남은 ${G.pile.length}장은 순서 유지)`,'sys');
     }
   }
   if(!G.resh.announced&&G.pile.length>thr){G.resh.announced=true;G.resh.left=2;log(`교체용 더미 ${G.pile.length}장 — 기준 ${thr}장 초과, 재혼합 예고 (다음 2라운드 유예)`,'sys');}
-  shuffle(G.deck);
+  if(blk.length){shuffle(blk);const b=G.binfo.length;G.binfo.push({r:G.round,n:blk.length});
+    for(const e of blk){G.deck.push(e.card);G.dmeta.set(e.card.id,{b,seen:e.seen});}
+    log(`쓴 카드 ${blk.length}장을 그 묶음끼리 섞어 일반 더미 맨 아래로 (일반 더미 전체는 섞지 않음)`,'sys');}
   G.first=nextActive(G.first);
 }
 
+// 일반 더미를 위에서부터 묶음 단위로. intact = 아직 한 장도 안 나간 묶음 (그 안에서 본 카드는 확실히 더미에 있음)
+function deckBlocks(p){
+  if(G.mode==='guest')return G.dblocks||[];
+  if(!G.dmeta)return[];
+  const out=[];let cur=null;
+  for(const c of G.deck){const m=G.dmeta.get(c.id),b=m?m.b:0;
+    if(!cur||cur.b!==b){cur={b,r:G.binfo[b].r,n:0,size:G.binfo[b].n,known:[]};out.push(cur);}
+    cur.n++;if(m&&(m.seen==='all'||m.seen.includes(p)))cur.known.push(c);}
+  out.forEach(x=>x.intact=x.b>0&&x.n===x.size);
+  return out;
+}
+
+// ───────── 베팅 패턴 기억 (공개 정보만: 베팅 크기, 쇼다운에서 드러난 결과) ─────────
+function trackAct(p,a,c){
+  if(!G.mem)return;const M=G.mem[p];
+  if(c.toCall>0){M.fc=M.fc*.9+1;M.ff=M.ff*.9+(a.type==='fold'?1:0);}
+  if(['bet','raise','allin'].includes(a.type)&&a.add>c.toCall)G.rAgg[p]=Math.max(G.rAgg[p]||0,(a.add-c.toCall)/Math.max(1,c.pot));
+}
+function noteResults(L,won){
+  if(!G.mem)return;
+  for(const p of G.A){
+    const sz=G.rAgg[p],M=G.mem[p];let caught=false,bluffWon=false;
+    if(sz){
+      if(!L||!L.includes(p)){if(won[p]>0){M.big.push({sz,res:'u',r:G.round});bluffWon=sz>=.3;}}
+      else{const b=won[p]===0;M.big.push({sz,res:b?'b':'v',r:G.round});caught=b&&sz>=.3;}
+      if(M.big.length>20)M.big.shift();
+    }
+    G.lastRes[p]={delta:G.stack[p]-G.stack0[p],start:G.stack0[p],caught,bluffWon,sz:sz||0};
+  }
+}
+const SZ=x=>x>=.8?'아주 크게':x>=.45?'크게':'작게';
+// q가 지금 크기(sz)로 걸었을 때 블러프일 확률 — 최근 기록일수록, 비슷한 크기일수록 무겁게
+function readOpp(q,sz){
+  const M=G.mem&&G.mem[q];if(!M)return{br:.33,n:0,adj:0,txt:''};
+  const shown=M.big.filter(x=>x.res!=='u');let w=0,b=0;
+  shown.forEach((x,i)=>{const age=shown.length-1-i,ww=Math.pow(.8,age)*(1-Math.min(1,Math.abs(x.sz-sz))*.6);w+=ww;if(x.res==='b')b+=ww;});
+  const br=(b+1)/(w+3),conf=Math.min(1,w/2.5),adj=Math.max(-.1,Math.min(.1,(br-.33)*.4*conf));
+  const nb=shown.filter(x=>x.res==='b').length,un=M.big.length-shown.length;
+  let shift='';
+  if(shown.length>=4){const last2=shown.slice(-2),old=shown.slice(0,-2),ob=old.filter(x=>x.res==='b').length/old.length;
+    const lb=last2.filter(x=>x.res==='b').length/2;if(Math.abs(lb-ob)>=.6)shift=` · <b>최근 패턴이 바뀜</b> (예전 블러프 ${pct(ob)} → 최근 2번 ${pct(lb)}) — 최근 쪽을 더 믿음`;}
+  const txt=M.big.length?`${NAME(q)}의 기억: 공격적 베팅 ${M.big.length}번 중 쇼다운까지 간 ${shown.length}번에서 블러프 ${nb}번${un?`, 모두 폴드시켜 패를 안 보여준 ${un}번`:''} → 이 크기(${SZ(sz)}) 베팅의 블러프 추정 ${pct(br)}${shift}`:`${NAME(q)}의 베팅 기록이 아직 없음`;
+  return{br,n:w,adj,txt};
+}
+function foldTend(q){const M=G.mem&&G.mem[q];return M?(M.ff+1)/(M.fc+2.5):.4;}
+// AI 스타일: 한동안 같은 패턴을 반복하다가 갑자기 바꾼다. 앞판 결과도 계기가 된다.
+const STY={
+  '정석':{bluff:1,slow:0,size:1,call:0,d:'패가 강할수록 크게 거는 정직한 스타일'},
+  '함정':{bluff:1.4,slow:.55,size:1,call:.02,inv:true,d:'강하면 작게 걸거나 숨기고, 약할 때 크게 거는 반대 스타일'},
+  '압박':{bluff:1.6,slow:0,size:1.2,call:.03,d:'자주, 크게 거는 공격 스타일'},
+  '단단':{bluff:.3,slow:.1,size:.9,call:-.04,d:'블러프를 거의 안 하고 애매하면 접는 보수 스타일'}};
+function updateStyles(){
+  if(!G.style)return;
+  const ai=G.A.filter(p=>G.seats[p]&&G.seats[p].ctl==='ai');
+  const avg=sum(G.A.map(p=>G.stack[p]))/Math.max(1,G.A.length);
+  for(const p of ai){
+    let S=G.style[p],why='';const lr=G.lastRes[p],pick=a=>a[(Math.random()*a.length)|0];
+    if(!S){S=G.style[p]={n:pick(['정석','정석','단단','압박']),left:3+((Math.random()*4)|0),since:G.round};why='첫 라운드 — 기본 성향으로 시작';}
+    else if(G.stack[p]<avg*.3&&S.n!=='압박'){S.n='압박';S.left=2;S.since=G.round;why=`칩이 평균의 30% 미만(${G.stack[p]}칩) — 승부를 걸어야 함`;}
+    else if(lr&&lr.caught){const nn=S.n==='정석'?'단단':'정석';S.n=nn;S.left=2+((Math.random()*3)|0);S.since=G.round;why=`지난 판 블러프가 쇼다운에서 들킴 → 상대가 내 큰 베팅을 의심할 테니, 이번엔 진짜 패로만 걸어 역이용`;}
+    else if(lr&&lr.start>0&&lr.delta<=-lr.start*.3){S.n=Math.random()<.5?'압박':'단단';S.left=2;S.since=G.round;why=`지난 판에 칩 ${-lr.delta}개(${pct(-lr.delta/lr.start)})를 잃음 → ${S.n==='압박'?'흔들려서 더 공격적으로':'몸을 사려 보수적으로'}`;}
+    else if(lr&&lr.bluffWon&&STY[S.n].bluff>1&&S.left<=1){S.left=2;why=`지난 판 큰 베팅에 모두 접었음 → 통하는 동안 같은 패턴 유지`;}
+    else{S.left--;
+      if(S.left<=0){const old=S.n,run=G.round-S.since;S.n=pick(Object.keys(STY).filter(k=>k!==old));S.left=3+((Math.random()*4)|0);S.since=G.round;
+        why=`'${old}' 패턴을 ${run}판 반복했으니 읽히기 전에 <b>갑자기 변경</b>`;}}
+    if(why)behind(p,`스타일 → '${S.n}'`,`${STY[S.n].d}<p class="why">${why}. 다른 플레이어는 이 스타일을 모르고, 베팅만 보고 추측해야 함.</p>`);
+  }
+}
 // ───────── AI ─────────
 // p 자리가 정당하게 아는 정보만 모은다 (방장 엔진·참가자 보기 공통)
 function knownFor(p){
@@ -812,9 +893,10 @@ function knownFor(p){
   opps.flat().forEach(c=>ids.add(c.id));
   const pk=G.pile.map(e=>e.card&&(e.seen==='all'||(Array.isArray(e.seen)&&e.seen.includes(p)))?e.card:null);
   pk.forEach(c=>{if(c)ids.add(c.id);});
-  return{commKnown,opps,pk,pool:FULL.filter(c=>!ids.has(c.id))};
+  let dk=0;for(const b of deckBlocks(p))if(b.intact)for(const c of b.known)if(!ids.has(c.id)){ids.add(c.id);dk++;}
+  return{commKnown,opps,pk,dk,pool:FULL.filter(c=>!ids.has(c.id))};
 }
-function knownTxt(k){return k?`아는 공유카드: ${k.map((c,i)=>c?`제${i+1} ${cs(c)}`:`제${i+1} ?`).join(' · ')}`:'';}
+function knownTxt(k,dk){return k?`아는 공유카드: ${k.map((c,i)=>c?`제${i+1} ${cs(c)}`:`제${i+1} ?`).join(' · ')}${dk?` · 일반 더미 아래에 있다고 확실한 카드 ${dk}장은 상대 패 후보에서 뺌`:''}`:'';}
 function oppPriv(draw,fixed){
   if(fixed&&fixed.length>=2)return fixed.slice(0,2);
   if(fixed&&fixed.length===1){const x=draw(true),y=draw(true);return[fixed[0],x.r===fixed[0].r||(x.r>=y.r&&y.r!==fixed[0].r)?x:y];}
@@ -891,7 +973,7 @@ function aiReplace(p,n,order){
   let best=-1,bv=keep+(n===1?.03:.01);vs.forEach((v,i)=>{if(v>bv){bv=v;best=i;}});
   const kc=cand.filter(Boolean);
   behind(p,`개인카드 제${n}차 교체`,
-    `개인카드 ${h.map(cs).join(' ')} · ${knownTxt(K.commKnown)}<br>
+    `개인카드 ${h.map(cs).join(' ')} · ${knownTxt(K.commKnown,K.dk)}<br>
      <ul><li>유지 → ${pct(keep)}</li><li>${cs(h[0])} 교체 → ${pct(vs[0])}</li><li>${cs(h[1])} 교체 → ${pct(vs[1])}</li></ul>
      → <b>${best<0?'유지':`${cs(h[best])} 교체`}</b>
      <p class="why">${kc.length?`받게 될 수 있는 더미 위쪽 카드 중 아는 카드: ${kc.map(cs).join(' ')} (선입선출이라 추적 가능). `:'더미 위쪽 카드는 모르는 카드라 무작위로 가정. '}${n===1?'교체하면 버린 카드가 공개되므로 3%p 이상 좋아질 때만 교체.':'마지막 교체라 1%p만 좋아져도 교체 (받은 카드도 공개됨).'}${K.opps.flat().length?` 상대의 공개된 개인카드 ${K.opps.flat().map(cs).join(' ')}도 반영.`:''}</p>`);
@@ -907,36 +989,58 @@ function aiBet(p,c){
   const eq0=sim(G.hand[p],K.commKnown,K.pool,G.m===2?450:320,-1,K.opps),r=Math.random(),pot=c.pot,st=c.stack;
   // 심리전 모드: 채팅으로 읽은 사람의 상태(+ 허세·약함 / − 진짜 강함)를 판단에 반영
   const rd=G.chat&&G.read?(G.read[p]||0):0,faceHuman=c.toCall>0&&!G.folded[0]&&G.bet[0]===Math.max(...G.bet)&&G.bet[0]>0;
-  const adj=rd?(faceHuman?rd*.07:rd*.03):0,eq=Math.min(.99,Math.max(.01,eq0+adj)),s=strength(eq,k);
-  const psy=adj?` · 심리전 판단: 당신이 ${rd>0?'허세·약해 보임':'강해 보임'}(${rd>0?'+':''}${rd.toFixed(2)}) → 승률 ${adj>0?'+':''}${Math.round(adj*100)}%p 보정`:'';
+  const adj=rd?(faceHuman?rd*.07:rd*.03):0;
+  // 베팅 패턴 읽기: 지금 나를 압박하는 사람의 과거 같은 크기 베팅이 블러프였는지
+  const ST=STY[(G.style&&G.style[p]&&G.style[p].n)||'정석'],stName=(G.style&&G.style[p]&&G.style[p].n)||'정석';
+  let pat={adj:0,txt:''};
+  if(c.toCall>0){const mx=Math.max(...G.bet),ag=G.A.find(q=>q!==p&&!G.folded[q]&&G.bet[q]===mx);
+    if(ag!==undefined)pat=readOpp(ag,c.toCall/Math.max(1,c.pot-c.toCall));}
+  // 큰돈을 넣은 상대는 무작위 패가 아니라 강한 패일 가능성이 큼 → 승률을 깎음 (블러프가 잦은 상대는 덜 깎음)
+  const heavy=G.A.filter(q=>q!==p&&!G.folded[q]&&G.commit[q]>=Math.max(4,(G.stack0?G.stack0[q]:G.N)*.3));
+  const rng=Math.min(.35,heavy.reduce((t,q)=>t+(.08+.12*Math.min(1,G.commit[q]/Math.max(1,G.stack0?G.stack0[q]:G.N)))*(1-Math.max(-.5,Math.min(.5,(readOpp(q,.6).br-.33)*1.5))),0));
+  const eq=Math.min(.99,Math.max(.01,(eq0+adj+pat.adj)*(1-rng))),s=strength(eq,k);
+  const opp=G.A.filter(q=>q!==p&&!G.folded[q]),ft=opp.length?sum(opp.map(foldTend))/opp.length:.4;
+  const bm=Math.min(2.2,ST.bluff*Math.max(.5,Math.min(1.5,ft/.4))),vm=ft<.25?1.2:1;
+  const psy=(adj?` · 심리전 판단: 당신이 ${rd>0?'허세·약해 보임':'강해 보임'}(${rd>0?'+':''}${rd.toFixed(2)}) → 승률 ${adj>0?'+':''}${Math.round(adj*100)}%p 보정`:'')
+    +(pat.txt?`<br>· ${pat.txt}${pat.adj?` → 승률 ${pat.adj>0?'+':''}${Math.round(pat.adj*100)}%p 보정`:''}`:'')
+    +(rng?`<br>· 큰돈을 넣은 상대 ${heavy.map(NAME).join('·')} — 강한 패일 가능성이 높아 승률 ×${(1-rng).toFixed(2)}`:'')
+    +`<br>· 내 스타일 '${stName}' · 상대들이 베팅에 접는 비율 ${pct(ft)} → 블러프 빈도 ×${bm.toFixed(1)}${vm>1?', 잘 안 접는 상대라 강할 때 더 크게':''}`;
   const odds=c.toCall?c.toCall/(pot+c.toCall):0;
-  const size=f=>Math.max(1,Math.round(pot*f));
-  const mk=add=>{add=Math.max(add,c.minAdd);if(add>=st*.7)return{type:'allin',big:add<st};return{type:c.toCall?'raise':'bet',add};};
-  const R=(a,why)=>{a.eq=eq;a.known=K.commKnown;a.why=`${why}${a.big?' (금액이 남은 칩의 70%를 넘어 올인으로)':''}`;return a;};
+  const size=f=>Math.max(1,Math.round(pot*f*ST.size)),vsize=f=>Math.max(1,Math.round(pot*f*ST.size*vm*(ST.inv?.55:1)));
+  const r2=Math.random(),slow=s>.8&&r2<ST.slow;
+  const mk=add=>{add=Math.max(add,c.minAdd);if(add>=st*.7){if(s>.8||st<=pot*.6||add>=st)return{type:'allin',big:add<st};add=Math.max(c.minAdd,Math.floor(st*.5));if(add>=st)return{type:'allin'};}return{type:c.toCall?'raise':'bet',add};};
+  const R=(a,why)=>{a.eq=eq;a.known=K.commKnown;a.dk=K.dk;a.why=`${why}${a.big?' (금액이 남은 칩의 70%를 넘어 올인으로)':''}`;return a;};
   const P=`승률 ${pct(eq)}${k>2?` (${k}명 기준 강도 ${pct(s)})`:''}${psy}`;
   if(c.toCall===0){
     if(!c.canRaise)return R({type:'check'},`${P} — 더 걸어도 받을 사람이 없어 넘김`);
     if(c.canCheck){
-      if(s>.82)return R(mk(size(r<.5?1:.7)),`${P} — 매우 강함 → 크게 베트`);
-      if(s>.65)return r<.7?R(mk(size(.55)),`${P} — 강함 → 70% 확률로 팟의 절반쯤 베트`):R({type:'check'},`${P} — 강하지만 30% 확률로 체크해 숨김`);
+      if(slow)return R({type:'check'},`${P} — 매우 강하지만 '${stName}' 스타일이라 <b>체크로 함정</b>`);
+      if(s>.82)return R(mk(vsize(r<.5?1:.7)),`${P} — 매우 강함 → ${ST.inv?'일부러 작게':'크게'} 베트`);
+      if(s>.65)return r<.7?R(mk(vsize(.55)),`${P} — 강함 → 70% 확률로 ${ST.inv?'작게':'팟의 절반쯤'} 베트`):R({type:'check'},`${P} — 강하지만 30% 확률로 체크해 숨김`);
       if(s>.5)return r<.3?R(mk(size(.4)),`${P} — 보통 → 30% 확률로 작게 베트`):R({type:'check'},`${P} — 보통 → 체크`);
-      if(r<.08)return R(mk(size(.6)),`${P} — 약하지만 8% 확률의 <b>블러프</b>`);
+      if(r<.08*bm)return R(mk(size(ST.inv?.95:.6)),`${P} — 약하지만 ${pct(.08*bm)} 확률의 <b>블러프</b>${ST.inv?' (반대 스타일이라 크게)':''}`);
       return R({type:'check'},`${P} — 약함 → 체크`);
     }
-    if(s>.82)return R(mk(size(r<.5?1:.75)),`체크 불가 · ${P} — 매우 강함 → 크게 베트`);
-    if(s>.62)return R(mk(size(.5)),`체크 불가 · ${P} — 강함 → 팟의 절반`);
+    if(slow)return R(mk(1),`체크 불가 · ${P} — 매우 강하지만 '${stName}' 스타일이라 <b>최소 베트로 숨김</b>`);
+    if(s>.82)return R(mk(vsize(r<.5?1:.75)),`체크 불가 · ${P} — 매우 강함 → ${ST.inv?'일부러 작게':'크게'} 베트`);
+    if(s>.62)return R(mk(vsize(.5)),`체크 불가 · ${P} — 강함 → ${ST.inv?'작게':'팟의 절반'}`);
     if(s>.4)return R(mk(r<.5?1:size(.3)),`체크 불가 · ${P} — 애매함 → 작게 베트`);
-    if(r<.1)return R(mk(size(.6)),`체크 불가 · ${P} — 약하지만 <b>블러프</b>`);
+    if(r<.1*bm)return R(mk(size(.6)),`체크 불가 · ${P} — 약하지만 <b>블러프</b>`);
     if(s>.2||pot<=G.A.length*2)return R(mk(1),`체크 불가 · ${P} — 최소 1칩만 걸고 버팀`);
     return R({type:'fold'},`체크 불가 · ${P} — 너무 약해 폴드`);
   }
   const base=`콜하려면 ${Math.min(c.toCall,st)}칩 · 팟 오즈 ${pct(odds)} · ${P}`;
-  if(c.canRaise){
-    if(s>.85&&r<.75)return R(mk(c.toCall+size(1)),`${base} → 매우 강해 크게 <b>레이즈</b>`);
-    if(s>.7&&r<.35)return R(mk(c.toCall+size(.6)),`${base} → 강해서 35% 확률로 <b>레이즈</b>`);
-    if(s<.3&&r<.03&&c.toCall<pot*.5)return R(mk(c.toCall+size(.8)),`${base} → 3% 확률의 <b>블러프 레이즈</b>`);
+  const war=(c.nRaise||0)>=2&&s<=.92;
+  if(c.canRaise&&!war){
+    if(slow&&s>.85)return R({type:'call'},`${base} → 매우 강하지만 '${stName}' 스타일이라 레이즈 대신 <b>콜로 함정</b>`);
+    if(s>.85&&r<.75)return R(mk(c.toCall+vsize(1)),`${base} → 매우 강해 <b>레이즈</b>`);
+    if(s>.7&&r<.35)return R(mk(c.toCall+vsize(.6)),`${base} → 강해서 35% 확률로 <b>레이즈</b>`);
+    if(s<.3&&r<.03*bm&&c.toCall<pot*.5)return R(mk(c.toCall+size(.8)),`${base} → 3% 확률의 <b>블러프 레이즈</b>`);
   }
-  if(eq>=odds+.03)return R({type:'call'},`${base} → 승률이 팟 오즈보다 높아 <b>콜</b>`);
+  const risk=Math.min(1,c.toCall/Math.max(1,st)),prem=risk>=.3?.15*risk:0;
+  const rtxt=prem?` · 남은 칩의 ${pct(risk)}를 거는 콜이라 탈락 위험만큼 승률 ${Math.round(prem*100)}%p를 더 요구`:'';
+  if(eq>=odds+.03+prem-ST.call)return R({type:'call'},`${base}${rtxt} → 승률이 충분해 <b>콜</b>`);
+  if(prem)return R({type:'fold'},`${base}${rtxt} → 그만큼은 안 돼서 <b>폴드</b>`);
   if(eq>=odds-.05&&r<.3)return R({type:'call'},`${base} → 팟 오즈에 살짝 못 미치지만 30% 확률로 <b>콜</b>`);
   return R({type:'fold'},`${base} → 승률이 팟 오즈보다 낮아 <b>폴드</b>`);
 }
@@ -1195,6 +1299,9 @@ function infoHTML(){
    <h3>교체용 더미 — 위에서부터, 내가 아는 카드 (${G.pile.length}장 · 기준 ${thrOf()}장${G.resh.announced?` · 재혼합 예고, 유예 ${G.resh.left}라운드`:''})</h3>
    <p class="muted" style="font-size:12px;margin:0 0 4px">섞지 않고 위에서 받고 아래로 버리니, 직접 본 카드는 위치까지 추적할 수 있어요. (기억 보조용 기록)</p>
    <ol class="hist" style="max-height:180px;overflow:auto">${pile||'<li class="muted">비어 있음</li>'}</ol>
+   <h3>일반 더미 — 위에서부터 묶음 (${G.deck.length}장)</h3>
+   <p class="muted" style="font-size:12px;margin:0 0 4px">일반 더미는 섞지 않아요. 라운드가 끝나면 쓴 카드를 <b>그 묶음끼리만</b> 섞어 맨 아래에 넣고, 위에서부터 나눠요. 아직 한 장도 안 나간 묶음에서 내가 본 카드는 지금 누구의 손에도 없어요.</p>
+   <ol class="hist" style="max-height:200px;overflow:auto">${deckBlocks(0).map(b=>`<li>${b.r?`라운드 ${b.r} 묶음`:'처음 섞은 카드'} <b>${b.n}</b>장${b.intact?'':b.r?' <span class="muted">(일부 나감)</span>':''}${b.known.length?` — 내가 본 카드: ${b.known.map(cs).join(' ')}`:''}</li>`).join('')||'<li class="muted">비어 있음</li>'}</ol>
    <h3>내가 아는 버려진 카드 (게임 전체)</h3>
    <ul class="hist">${hist||'<li class="muted">아직 없음</li>'}</ul>`;
 }
@@ -1458,6 +1565,7 @@ function buildView(v){
     rp2:arr(range(n).map(p=>{const r=G.rinfo.repl2[p];return!r?0:r==='keep'?1:[r.old.id,r.nc.id];})),
     hs:G.hist.filter(h=>!(h.kind==='discard'&&h.p!==v)).map(h=>h.kind==='resh'?[h.round,'x',h.n]:[h.round,h.kind==='discard'?'d':h.kind==='repl'?'r':'s',R(h.p),h.card.id]).slice(-30),
     lm:tk(G.lastMsg),lg:G.log.filter(l=>l.only===undefined||l.only===v).slice(-6).map(l=>[l.i,tk(l.html),l.cls]),
+    db:deckBlocks(v).map(b=>[b.r,b.n,b.intact?1:0,b.known.map(c=>c.id.toString(36).padStart(2,'0')).join('')]),
     ui,c3:G.check3,ab:G.anyBet};
   while(BYTES(view)>2700&&(view.lg.length>1||view.hs.length>2)){if(view.lg.length>1)view.lg.shift();else view.hs.shift();}
   return view;
@@ -1522,6 +1630,7 @@ function applyView(d){
       rinfo:{discard:[d.dc>=0?FULL[d.dc]:null],repl:d.rp.map(r=>r===0?null:r===1?'keep':{old:FULL[r[0]],nc:r[1]>=0?FULL[r[1]]:null}),
         repl2:d.rp2.map(r=>r===0?null:r===1?'keep':{old:FULL[r[0]],nc:FULL[r[1]]})},
       hist:d.hs.map(h=>h[1]==='x'?{round:h[0],kind:'resh',n:h[2]}:{round:h[0],kind:h[1]==='d'?'discard':h[1]==='r'?'repl':'repl2',p:h[2],card:FULL[h[3]]}),
+      dblocks:(d.db||[]).map(b=>({r:b[0],n:b[1],intact:!!b[2],known:(b[3].match(/../g)||[]).map(x=>FULL[parseInt(x,36)])})),
       lastMsg:d.lm,showdown:null,behind:[],dk:null,check3:d.c3,anyBet:d.ab,seats:null,logN:0};
     const map=new Map((same?prev.log:[]).map(l=>[l.i,l]));d.lg.forEach(([i,html,cls])=>map.set(i,{i,html,cls}));
     g.log=[...map.values()].sort((a,b)=>a.i-b.i).slice(-300);
@@ -1595,7 +1704,7 @@ function aiSecret(p){
   if(h.length>2)return`${per} 받은 카드 ${h.map(ptxt).join(' ')} (아직 공유카드·개인카드로 나누기 전)`;
   const ch=evalAny(h,K.commKnown.filter(Boolean));let eq='';
   try{eq=`, 추정 승률 ${pct(sim(h,K.commKnown,K.pool,150,-1,K.opps))}`;}catch(e){}
-  return`${per} 개인카드 ${h.map(ptxt).join(' ')}, 현재 족보 ${describe(ch).t}${eq}${G.folded[p]?' (이미 폴드)':''}`;
+  return`${per} 개인카드 ${h.map(ptxt).join(' ')}, 현재 족보 ${describe(ch).t}${eq}${G.folded[p]?' (이미 폴드)':''}${G.style&&G.style[p]?`, 지금 플레이 스타일 '${G.style[p].n}'(${STY[G.style[p].n].d}) — 비밀`:''}`;
 }
 async function chatSend(text){
   if(!G||!G.chat||!SAMPLE||chatBusy||chatDead)return;
