@@ -68,7 +68,8 @@
     opps.flat().forEach(add);
     (G.pile || []).forEach(e => { if (e && e.card && (e.seen === 'all' || (Array.isArray(e.seen) && e.seen.includes(p)))) add(e.card); });
     for (const b of deckBlocks(G, p)) if (b.intact) for (const c of b.known) add(c);
-    return { priv: (G.hand[p] || []).slice(), commKnown, opps, pool: SH.FULL.filter(c => !ids.has(c.id)) };
+    const pk = (G.pile || []).map(e => e && e.card && !e.card.hidden && e.card.id >= 0 && (e.seen === 'all' || (Array.isArray(e.seen) && e.seen.includes(p))) ? e.card : null);
+    return { priv: (G.hand[p] || []).slice(), commKnown, opps, pk, pool: SH.FULL.filter(c => !ids.has(c.id)) };
   }
   // 상대 개인카드 추정: 무작위 3장 중 좋은 2장을 고른다고 가정 (게임의 oppPriv와 같음)
   function oppPriv(draw, fixed) {
@@ -79,7 +80,7 @@
     a.sort((x, y) => y.r - x.r); return [a[0], a[1]];
   }
   // 모의 대결: 승률 + 내 최종 족보 분포 (교체는 더 없다고 가정)
-  function simulate(K, n) {
+  function simulate(K, n, rep) {
     const pool = K.pool, N = pool.length, used = new Uint8Array(N), touched = []; let sc = 0; const dist = new Array(CAT.length).fill(0);
     const draw = noJ => {
       for (let t = 0; t < 300; t++) { const k = (Math.random() * N) | 0; if (used[k] || (noJ && pool[k].r === 0)) continue; used[k] = 1; touched.push(k); return pool[k]; }
@@ -87,14 +88,47 @@
       return pool[0];
     };
     for (let i = 0; i < n; i++) {
+      let mp = K.priv;
+      if (rep) { mp = K.priv.slice(); const c = rep.cand.length ? rep.cand[(Math.random() * rep.cand.length) | 0] : null; mp[rep.idx] = c || draw(false); }
       const comm = K.commKnown.map(c => c || draw(false));
-      const a = SH.evalHand(K.priv, comm); dist[a.cat] = (dist[a.cat] || 0) + 1;
+      const a = SH.evalHand(mp, comm); dist[a.cat] = (dist[a.cat] || 0) + 1;
       let best = null, ties = 0;
       for (const f of K.opps) { const o = SH.evalHand(oppPriv(draw, f), comm), c = best ? SH.cmpH(o, best) : 1; if (c > 0) { best = o; ties = 1; } else if (c === 0) ties++; }
       const c = best ? SH.cmpH(a, best) : 1; sc += c > 0 ? 1 : c === 0 ? 1 / (ties + 1) : 0;
       for (const k of touched) used[k] = 0; touched.length = 0;
     }
     return { eq: Math.round(sc / n * 1000), dist: dist.map(x => Math.round(x * 1000 / n)) };
+  }
+  // p에게 남은 "다음 교체" 한 번: 몇 차 교체인지, 더미 위쪽에서 받을 수 있는 카드 후보
+  function nextReplace(G, p) {
+    if (!G.rinfo || !(G.hand[p] || []).length || (G.hand[p] || []).length !== 2) return null;
+    const live = q => !G.folded[q], A = G.A || [];
+    let step = 0;
+    if (G.stage <= 3) step = 1;
+    else if (G.stage === 4) step = G.rinfo.repl && G.rinfo.repl[p] ? 2 : 1;
+    else if (G.stage <= 6) step = 2;
+    else if (G.stage === 7) step = G.rinfo.repl2 && G.rinfo.repl2[p] ? 0 : 2;
+    if (!step) return null;
+    const order = (step === 1 ? A : A.slice(1).concat(A.slice(0, 1))).filter(live);
+    const done = step === 1 ? (G.rinfo.repl || []) : (G.rinfo.repl2 || []);
+    const inStep = (step === 1 && G.stage === 4) || (step === 2 && G.stage === 7);
+    // 내 앞에서 아직 안 고른 사람 수만큼 위쪽 카드가 먼저 나갈 수 있다. 1차 교체 전인데 2차를 보는 경우는 1차 인원만큼 더 밀린다.
+    let k = 0; for (const q of order) { if (q === p) break; if (!(inStep && done[q])) k++; }
+    if (step === 2 && G.stage <= 4) k += A.filter(live).filter(q => !(G.rinfo.repl || [])[q]).length;
+    return { step, k };
+  }
+  // 승률 계산: 지금 패 그대로 + (교체가 남았으면) 유지/1번 교체/2번 교체 중 가장 좋은 선택
+  function computeEq(G, p, n) {
+    const K = knowFor(G, p), out = { kc: K.commKnown.filter(Boolean).length }, nr = nextReplace(G, p);
+    return { K, out, run: () => {
+      Object.assign(out, simulate(K, n));
+      if (nr) {
+        const cand = []; for (let i = 0; i <= nr.k; i++) cand.push(i < K.pk.length ? K.pk[i] : null);
+        let best = { eq: out.eq, dist: out.dist, opt: 'keep' };
+        for (const idx of [0, 1]) { const r = simulate(K, n, { idx, cand }); if (r.eq > best.eq) best = { ...r, opt: idx }; }
+        Object.assign(out, { eqR: best.eq, distR: best.dist, opt: best.opt, step: nr.step });
+      }
+    } };
   }
   function runJobs() {
     jobT = 0; const t0 = performance.now();
@@ -147,7 +181,7 @@
     }
     r.snaps.push(s);
     const who = full ? live : live.filter(p => p === 0);
-    for (const p of who) { const K = knowFor(G, p); s.v[p] = { kc: K.commKnown.filter(Boolean).length }; queue(() => { Object.assign(s.v[p], simulate(K, full ? 500 : 700)); }); }
+    for (const p of who) { const c = computeEq(G, p, full ? 500 : 700); s.v[p] = c.out; queue(c.run); }
   }
   function result(G) {
     const r = roundRec(G), full = isFull(G), sd = G.showdown;
@@ -181,11 +215,11 @@
     const full = isFull(G), live = G.A.filter(p => !G.folded[p]); if (live.length < 2) return;
     fr.e = {};
     for (const p of full ? live : live.filter(p => p === 0)) {
-      const K = knowFor(G, p);
-      const key = K.priv.map(cid).join() + '/' + K.commKnown.map(c => c ? c.id : 'x').join() + '/' + K.opps.map(o => o.map(c => c.id).join('.')).join() + '/' + K.pool.length + '/' + live.length;
+      const c = computeEq(G, p, full ? 400 : 600), K = c.K, nr = nextReplace(G, p);
+      const key = K.priv.map(cid).join() + '/' + K.commKnown.map(x => x ? x.id : 'x').join() + '/' + K.opps.map(o => o.map(x => x.id).join('.')).join() + '/' + K.pool.length + '/' + live.length
+        + '/' + (nr ? nr.step + ':' + nr.k + ':' + K.pk.slice(0, nr.k + 1).map(x => x ? x.id : 'x').join('.') : '-');
       const prev = eqCache[p]; if (prev && prev.key === key) { fr.e[p] = prev.val; continue; }
-      const val = {}; eqCache[p] = { key, val }; fr.e[p] = val;
-      queue(() => { Object.assign(val, simulate(K, full ? 400 : 600)); });
+      eqCache[p] = { key, val: c.out }; fr.e[p] = c.out; queue(c.run);
     }
   }
   function tick() {
@@ -209,7 +243,7 @@
   const lbl = (g, p) => p === 0 ? (g.names[0] && g.names[0] !== '당신' ? `당신(${g.names[0]})` : '당신') : (g.names[p] || `자리 ${p + 1}`);
   const aggKey = (g, p) => p === 0 ? '당신' : (g.names[p] || `자리 ${p + 1}`);
   function statsFor(g, p, thr) {
-    const o = { played: 0, won: 0, sd: 0, sdWon: 0, fold: 0, madeN: 0, made: 0, eqF: [], eqL: [], brier: [], net: 0, cats: {}, pmade: [] };
+    const o = { played: 0, won: 0, sd: 0, sdWon: 0, fold: 0, madeN: 0, made: 0, eqF: [], eqRF: [], eqL: [], brier: [], net: 0, cats: {}, pmade: [] };
     for (const r of g.rounds) {
       if (!r.res || !r.A.includes(p)) continue;
       const w = r.res.win[p] ? 1 : 0; o.played++; o.won += w;
@@ -218,15 +252,15 @@
       const f = r.res.fin[p]; if (f) { o.madeN++; if (f[0] >= thr) o.made++; o.cats[f[0]] = (o.cats[f[0]] || 0) + 1; }
       const vs = r.snaps.filter(s => s.v[p] && s.v[p].eq != null);
       if (vs.length) {
-        o.eqF.push(vs[0].v[p].eq / 1000); o.eqL.push(vs[vs.length - 1].v[p].eq / 1000);
+        o.eqF.push(vs[0].v[p].eq / 1000); o.eqRF.push((vs[0].v[p].eqR ?? vs[0].v[p].eq) / 1000); o.eqL.push(vs[vs.length - 1].v[p].eq / 1000);
         const d = vs[0].v[p].dist; if (d) o.pmade.push(d.reduce((t, x, c) => t + (c >= thr ? x : 0), 0) / 1000);
       }
-      for (const s of vs) o.brier.push(Math.pow(s.v[p].eq / 1000 - w, 2));
+      for (const s of vs) o.brier.push(Math.pow((s.v[p].eqR ?? s.v[p].eq) / 1000 - w, 2));
     }
     const last = g.chips[g.chips.length - 1]; o.net = last ? (last[p] || 0) - (g.chips[0][p] || 0) : 0; o.final = last ? last[p] : null;
     const avg = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
     Object.assign(o, { winR: o.played ? o.won / o.played : null, sdR: o.sd ? o.sdWon / o.sd : null, foldR: o.played ? o.fold / o.played : null,
-      madeR: o.madeN ? o.made / o.madeN : null, eqFA: avg(o.eqF), eqLA: avg(o.eqL), brierA: avg(o.brier), pmadeA: avg(o.pmade) });
+      madeR: o.madeN ? o.made / o.madeN : null, eqFA: avg(o.eqF), eqRFA: avg(o.eqRF), eqLA: avg(o.eqL), brierA: avg(o.brier), pmadeA: avg(o.pmade) });
     return o;
   }
 
@@ -256,12 +290,12 @@
     const rows = range(g.n).map(p => [p, statsFor(g, p, viewThr)]);
     let h = `<p class="muted">${esc(gameTitle(g))}${g.full ? '' : ' · 참가자 화면 기록이라 다른 사람의 카드와 예측은 쇼다운에서 드러난 것만 있어요.'}</p>`;
     h += '<h3>칩 흐름</h3>' + chipChart(g);
-    h += `<h3>플레이어별 성적</h3><div class="glscroll"><table class="gltable"><thead><tr><th>플레이어</th><th>최종 칩</th><th>라운드 승률</th><th>쇼다운 승률</th><th>폴드율</th><th>메이드율<br><small>${esc(thrName())}</small></th><th>예상 메이드<br><small>첫 시점</small></th><th>예측 승률<br><small>첫 시점 평균</small></th><th>예측 승률<br><small>마지막 시점</small></th><th>운<br><small>실제−예측</small></th><th>예측 오차</th></tr></thead><tbody>`;
+    h += `<h3>플레이어별 성적</h3><div class="glscroll"><table class="gltable"><thead><tr><th>플레이어</th><th>최종 칩</th><th>라운드 승률</th><th>쇼다운 승률</th><th>폴드율</th><th>메이드율<br><small>${esc(thrName())}</small></th><th>예상 메이드<br><small>첫 시점</small></th><th>예측 승률<br><small>첫 시점 평균</small></th><th>교체 고려<br><small>첫 시점 평균</small></th><th>예측 승률<br><small>마지막 시점</small></th><th>운<br><small>실제−예측</small></th><th>예측 오차</th></tr></thead><tbody>`;
     for (const [p, o] of rows) {
-      const luck = o.winR != null && o.eqFA != null ? o.winR - o.eqFA : null;
+      const luck = o.winR != null && o.eqRFA != null ? o.winR - o.eqRFA : null;
       h += `<tr><th style="color:${COLORS[p % 4]}">${esc(lbl(g, p))}</th><td>${o.final ?? '–'} <small class="muted">(${o.net >= 0 ? '+' : ''}${o.net})</small></td>
         <td>${pct(o.winR)} <small class="muted">${o.won}/${o.played}</small></td><td>${pct(o.sdR)} <small class="muted">${o.sdWon}/${o.sd}</small></td><td>${pct(o.foldR)}</td>
-        <td>${pct(o.madeR)} <small class="muted">${o.made}/${o.madeN}</small></td><td>${pct(o.pmadeA)}</td><td>${pct(o.eqFA)}</td><td>${pct(o.eqLA)}</td>
+        <td>${pct(o.madeR)} <small class="muted">${o.made}/${o.madeN}</small></td><td>${pct(o.pmadeA)}</td><td>${pct(o.eqFA)}</td><td>${pct(o.eqRFA)}</td><td>${pct(o.eqLA)}</td>
         <td class="${luck > .02 ? 'up' : luck < -.02 ? 'down' : ''}">${luck == null ? '–' : (luck >= 0 ? '+' : '') + (luck * 100).toFixed(0) + '%p'}</td><td>${o.brierA == null ? '–' : o.brierA.toFixed(3)}</td></tr>`;
     }
     h += '</tbody></table></div>';
@@ -288,36 +322,40 @@
             if (s.folded[p]) { h += '<td class="muted">폴드</td>'; continue; }
             const v = s.v[p], gd = s.god && s.god.cat.find(x => x[0] === p), lead = s.god && s.god.lead.includes(p);
             const made = v && v.dist ? v.dist.reduce((t, x, c) => t + (c >= viewThr ? x : 0), 0) / 1000 : null;
-            h += `<td><div>${(s.hands[p] || []).map(card).join('')}</div>${v && v.eq != null ? `<div>예측 승률 <b>${pct(v.eq / 1000)}</b></div><div class="muted">메이드 ${pct(made)} · 아는 공유 ${v.kc}/5</div>` : v ? '<div class="muted">계산 중…</div>' : ''}${gd ? `<div class="${lead ? 'lead' : 'muted'}">${lead ? '★ ' : ''}${esc(gd[2])}</div>` : ''}</td>`;
+            h += `<td><div>${(s.hands[p] || []).map(card).join('')}</div>${v && v.eq != null ? `<div>예측 승률 <b>${pct(v.eq / 1000)}</b>${v.eqR != null ? ` <small>· 교체 고려 ${pct(v.eqR / 1000)}</small>` : ''}</div><div class="muted">메이드 ${pct(made)} · 아는 공유 ${v.kc}/5</div>` : v ? '<div class="muted">계산 중…</div>' : ''}${gd ? `<div class="${lead ? 'lead' : 'muted'}">${lead ? '★ ' : ''}${esc(gd[2])}</div>` : ''}</td>`;
           }
           if (res) { const f = res.fin[p]; h += `<td><div>${(res.hands[p] || []).map(card).join('')}</div>${f ? `<div>${esc(f[1])}</div>` : ''}<div class="${res.win[p] ? 'up' : 'muted'}">${res.folded[p] ? '폴드' : res.win[p] ? '승리' : '패배'}${res.won && res.won[p] ? ` +${res.won[p]}` : ''}</div></td>`; }
           else h += '<td></td>';
           h += '</tr>';
         }
-        h += '</tbody></table></div><p class="hint muted">예측 승률·메이드: 그 플레이어가 그때 알 수 있던 카드만으로 계산 (교체 없이 지금 패로 끝까지 간다고 가정). ★: 모든 카드를 아는 시점에서 지금 쇼다운하면 이기는 사람.</p>';
+        h += '</tbody></table></div><p class="hint muted">예측 승률·메이드: 그 플레이어가 그때 알 수 있던 카드만으로 계산 (교체 없이 지금 패로 끝까지 간다고 가정). 교체 고려: 다음 교체에서 유지/1번/2번 교체 중 가장 좋은 선택을 했을 때. ★: 모든 카드를 아는 시점에서 지금 쇼다운하면 이기는 사람.</p>';
       } else h += '<p class="muted">이 라운드는 단계별 기록이 없어요 (첫 베팅 전에 끝났거나 중간에 참가함).</p>';
       if (res && res.msg) h += `<p>${names(g, res.msg)}</p>`;
       if (r.log.length) h += `<details><summary>진행 기록 ${r.log.length}줄</summary><ul class="hist">${r.log.map(l => `<li class="${esc(l[0])}">${names(g, l[1])}${l[2] != null ? ` <small class="muted">(${esc(lbl(g, l[2]))}만 봄)</small>` : ''}</li>`).join('')}</ul></details>`;
       return h + '</details>';
     }).join('');
   }
-  function allTab() {
+  function aggregate(thr) {
     const games = loadAll().filter(g => g.over || !cur || g.id !== cur.id), agg = {};
     for (const g of games) for (let p = 0; p < g.n; p++) {
-      const k = aggKey(g, p), o = statsFor(g, p, viewThr), a = agg[k] || (agg[k] = { games: 0, gw: 0, played: 0, won: 0, sd: 0, sdWon: 0, fold: 0, madeN: 0, made: 0, eq: [], brier: [], net: 0 });
+      const k = aggKey(g, p), o = statsFor(g, p, thr), a = agg[k] || (agg[k] = { games: 0, gw: 0, played: 0, won: 0, sd: 0, sdWon: 0, fold: 0, madeN: 0, made: 0, eq: [], eqR: [], brier: [], net: 0 });
       a.games++; if (g.over && g.winner === p) a.gw++;
       a.played += o.played; a.won += o.won; a.sd += o.sd; a.sdWon += o.sdWon; a.fold += o.fold; a.madeN += o.madeN; a.made += o.made; a.net += o.net;
-      a.eq.push(...o.eqF); a.brier.push(...o.brier);
+      a.eq.push(...o.eqF); a.eqR.push(...o.eqRF); a.brier.push(...o.brier);
     }
+    return { games, agg };
+  }
+  function allTab() {
+    const { games, agg } = aggregate(viewThr);
     const ks = Object.keys(agg).sort((a, b) => a === '당신' ? -1 : b === '당신' ? 1 : a.localeCompare(b));
     if (!ks.length) return '<p class="muted">끝난 게임 기록이 아직 없어요.</p>';
     const avg = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
     let h = `<p class="muted">이 브라우저에 저장된 게임 ${games.length}개를 이름별로 합친 장기 성적이에요. (최근 ${MAX_GAMES}게임까지 저장)</p>
-      <div class="glscroll"><table class="gltable"><thead><tr><th>플레이어</th><th>게임</th><th>최종 우승</th><th>라운드 승률</th><th>쇼다운 승률</th><th>폴드율</th><th>메이드율<br><small>${esc(thrName())}</small></th><th>평균 예측 승률</th><th>운<br><small>실제−예측</small></th><th>예측 오차</th><th>라운드당 칩</th></tr></thead><tbody>`;
+      <div class="glscroll"><table class="gltable"><thead><tr><th>플레이어</th><th>게임</th><th>최종 우승</th><th>라운드 승률</th><th>쇼다운 승률</th><th>폴드율</th><th>메이드율<br><small>${esc(thrName())}</small></th><th>평균 예측 승률</th><th>교체 고려</th><th>운<br><small>실제−예측</small></th><th>예측 오차</th><th>라운드당 칩</th></tr></thead><tbody>`;
     for (const k of ks) {
-      const a = agg[k], wr = a.played ? a.won / a.played : null, eq = avg(a.eq), luck = wr != null && eq != null ? wr - eq : null;
+      const a = agg[k], wr = a.played ? a.won / a.played : null, eq = avg(a.eq), eqR = avg(a.eqR), luck = wr != null && eqR != null ? wr - eqR : null;
       h += `<tr><th>${esc(k)}</th><td>${a.games}</td><td>${a.gw}</td><td>${pct(wr)} <small class="muted">${a.won}/${a.played}</small></td><td>${pct(a.sd ? a.sdWon / a.sd : null)}</td><td>${pct(a.played ? a.fold / a.played : null)}</td>
-        <td>${pct(a.madeN ? a.made / a.madeN : null)}</td><td>${pct(eq)}</td><td class="${luck > .02 ? 'up' : luck < -.02 ? 'down' : ''}">${luck == null ? '–' : (luck >= 0 ? '+' : '') + (luck * 100).toFixed(0) + '%p'}</td>
+        <td>${pct(a.madeN ? a.made / a.madeN : null)}</td><td>${pct(eq)}</td><td>${pct(eqR)}</td><td class="${luck > .02 ? 'up' : luck < -.02 ? 'down' : ''}">${luck == null ? '–' : (luck >= 0 ? '+' : '') + (luck * 100).toFixed(0) + '%p'}</td>
         <td>${avg(a.brier) == null ? '–' : avg(a.brier).toFixed(3)}</td><td>${a.played ? (a.net / a.played >= 0 ? '+' : '') + (a.net / a.played).toFixed(2) : '–'}</td></tr>`;
     }
     return h + '</tbody></table></div>' + glossary();
@@ -329,8 +367,9 @@
       <dt>메이드율</dt><dd>라운드가 끝났을 때 그 사람의 개인카드 + 공유카드 5장이 고른 족보(${esc(thrName())}) 이상이었던 비율. 폴드한 판도 마지막 개인카드로 계산 (방장·AI 대전 화면에서만 전부 계산 가능)</dd>
       <dt>예상 메이드</dt><dd>개인카드를 확정한 직후, 그 사람이 아는 카드만으로 계산한 "고른 족보 이상이 될 확률"의 평균</dd>
       <dt>예측 승률</dt><dd>그 시점에 그 사람이 정당하게 알 수 있던 정보(내 카드, 내가 낸·공개된 공유카드, 공개 폐기 카드, 추적 가능한 더미 카드)만으로 모의 대결 500번을 돌린 승률. 게임의 AI·도우미와 같은 방식</dd>
-      <dt>운 (실제−예측)</dt><dd>실제 라운드 승률에서 첫 시점 예측 승률 평균을 뺀 값. +면 기대보다 많이 이김(운이 좋았거나 베팅을 잘함), −면 그 반대</dd>
-      <dt>예측 오차</dt><dd>브라이어 점수: 각 시점 예측 승률과 실제 결과(이김 1, 짐 0) 차이의 제곱 평균. 낮을수록 예측이 정확. 아무것도 모를 때(50%)가 0.25</dd>
+      <dt>교체 고려 예측</dt><dd>다음 교체 한 번에서 유지 / 1번 카드 교체 / 2번 카드 교체 중 가장 좋은 선택을 했을 때의 승률. 교체용 더미는 선입선출이라, 받을 수 있는 위쪽 카드 중 그 사람이 아는 카드는 그대로, 모르는 카드는 무작위로 넣어 계산. 교체가 끝난 뒤에는 예측 승률과 같음</dd>
+      <dt>운 (실제−예측)</dt><dd>실제 라운드 승률에서 첫 시점 '교체 고려' 예측 승률 평균을 뺀 값. +면 기대보다 많이 이김(운이 좋았거나 베팅을 잘함), −면 그 반대</dd>
+      <dt>예측 오차</dt><dd>브라이어 점수: 각 시점 예측 승률(교체 고려)과 실제 결과(이김 1, 짐 0) 차이의 제곱 평균. 낮을수록 예측이 정확. 아무것도 모를 때(50%)가 0.25</dd>
       <dt>★ 현재 앞섬</dt><dd>모든 카드를 아는 시점(게임 후)에서 봤을 때, 그 단계에서 바로 쇼다운했다면 이기는 사람</dd>
     </dl></details>`;
   }
@@ -405,16 +444,37 @@
       t += `<div class="rprow"><span style="color:${COLORS[p % 4]}">${esc(lbl(g, p))}</span><b>${eq == null ? '계산 중' : pct(eq)}</b></div>
         <div class="rpbar"><i style="width:${(eq || 0) * 100}%;background:${COLORS[p % 4]}"></i></div>
         <div class="rpsub muted">메이드(${esc(thrName())}) ${pct(made)} · 공평한 몫 ${pct(1 / Math.max(2, live.length))}</div>`;
+      if (v.eqR != null) {
+        const madeR = v.distR ? v.distR.reduce((a, x, c) => a + (c >= viewThr ? x : 0), 0) / 1000 : null, oc = v.opt === 'keep' ? null : (H[p] || [])[v.opt];
+        t += `<div class="rpsub">↳ ${v.step}차 교체 고려 <b>${pct(v.eqR / 1000)}</b> · ${v.opt === 'keep' ? '유지가 최선' : `${card(oc)} 교체가 최선`} · 메이드 ${pct(madeR)}</div>`;
+      }
     }
     t += '</div>';
     if (god) t += `<div class="rpbox"><div class="rpbh">지금 쇼다운하면 <small class="muted">모든 카드를 아는 시점</small></div>${god.lead.length ? `<p><b class="lead">★ ${god.lead.map(p => esc(lbl(g, p))).join(' · ')}</b> 승리${god.lead.length > 1 ? ' (분배)' : ''}</p>` : '<p class="muted">계산할 수 없어요.</p>'}
       ${r.A.filter(p => god.hs[p]).sort((a, b) => SH.cmpH(god.hs[b], god.hs[a])).map(p => `<div class="rprow"><span style="color:${COLORS[p % 4]}">${esc(lbl(g, p))}${folded(p) ? ' (폴드)' : ''}</span><span>${esc(SH.describe(god.hs[p]).t)}</span></div>`).join('')}</div>`;
     if (fr.st === 10 && r.res) t += `<div class="rpbox"><div class="rpbh">라운드 결과</div><p>${names(g, r.res.msg)}</p>${r.A.map(p => `<div class="rprow"><span style="color:${COLORS[p % 4]}">${esc(lbl(g, p))}</span><b class="${r.res.delta[p] > 0 ? 'up' : r.res.delta[p] < 0 ? 'down' : ''}">${r.res.delta[p] > 0 ? '+' : ''}${r.res.delta[p]}</b></div>`).join('')}</div>`;
+    t += longBox(g, ri, fr.st === 10);
     t += `<div class="rpbox"><div class="rpbh">칩 흐름</div>${chipChart(g, ri + (fr.st === 10 ? 1 : .5))}</div>`;
     const prevLn = fi > 0 ? r.fr[fi - 1].ln : 0;
     t += `<div class="rpbox"><div class="rpbh">진행 기록</div><ul class="rplog" id="rpLog">${r.log.slice(0, fr.ln).map((l, k) => `<li class="${k >= prevLn ? 'now' : ''} ${esc(l[0])}">${names(g, l[1])}${l[2] != null ? ` <small class="muted">(${esc(lbl(g, l[2]))}만 봄)</small>` : ''}</li>`).join('')}</ul></div>`;
     t += '</div></div>';
     return t;
+  }
+  // 장기 성적: 이 게임에서 지금까지 + 저장된 모든 게임 누적 (이름별)
+  function longBox(g, ri, ended) {
+    if (!RP.agg || RP.aggThr !== viewThr) { RP.agg = aggregate(viewThr).agg; RP.aggThr = viewThr; }
+    const upto = ri + (ended ? 1 : 0), sign = x => (x >= 0 ? '+' : '') + x;
+    let t = `<div class="rpbox"><div class="rpbh">장기 성적 <small class="muted">이 게임 지금까지 · 저장된 게임 누적</small></div>`;
+    for (let p = 0; p < g.n; p++) {
+      let pl = 0, w = 0; for (const r of g.rounds.slice(0, upto)) if (r.res && r.A.includes(p)) { pl++; if (r.res.win[p]) w++; }
+      const net = (g.chips[Math.min(upto, g.chips.length - 1)] || [])[p] - (g.chips[0] || [])[p];
+      const a = RP.agg[aggKey(g, p)], avg = x => x.length ? x.reduce((m, y) => m + y, 0) / x.length : null;
+      const wr = a && a.played ? a.won / a.played : null, eqR = a ? avg(a.eqR) : null, luck = wr != null && eqR != null ? wr - eqR : null;
+      t += `<div class="rprow"><span style="color:${COLORS[p % 4]}">${esc(lbl(g, p))}</span><span>이 게임 ${w}/${pl}승 · ${sign(isNaN(net) ? 0 : net)}칩</span></div>`;
+      t += a && a.played ? `<div class="rpsub muted">누적 ${a.games}게임 ${a.played}라운드 · 승률 ${pct(wr)} · 운 ${luck == null ? '–' : sign(Math.round(luck * 100)) + '%p'} · 라운드당 ${sign(+(a.net / a.played).toFixed(2))}칩</div>`
+        : '<div class="rpsub muted">누적 기록 없음</div>';
+    }
+    return t + '</div>';
   }
   function updateReplay(g) {
     const v = document.getElementById('rpView'); if (!v) { stopPlay(); return; }
@@ -447,7 +507,7 @@
     body.querySelectorAll('[data-rp]').forEach(b => b.onclick = () => stepReplay(g, b.dataset.rp));
     const sl = document.getElementById('rpSlider'); if (sl) sl.oninput = () => { RP.i = +sl.value; updateReplay(g); };
     const sp = document.getElementById('rpSpeed'); if (sp) sp.onchange = () => { RP.speed = +sp.value; if (RP.playing) startPlay(g); };
-    RP.cur = g; updateReplay(g);
+    RP.cur = g; RP.agg = null; updateReplay(g);
   }
 
   function render() {
