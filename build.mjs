@@ -145,8 +145,11 @@ replaceRequired("$('#hostBtn').addEventListener('click',hostRoom);", "$('#netRet
 const boardRender = "$('#board').innerHTML=T(boardHTML());";
 if (!body.includes(boardRender)) throw new Error('원본에서 보드 렌더링 코드를 찾지 못했어요 — 카드 애니메이션 적용 위치를 확인하세요.');
 body = body.replace(boardRender, `const boardEl=$('#board'), boardHTMLNext=T(boardHTML());
+  const boardDealKey=JSON.stringify(G.comm.map(e=>[e.card.id,e.owner,e.revealed]));
+  const boardDealChanged=boardEl.dataset.dealKey!==boardDealKey;
   if(boardEl.innerHTML!==boardHTMLNext){boardEl.innerHTML=boardHTMLNext;
-    if(matchMedia('(prefers-reduced-motion: no-preference)').matches){boardEl.classList.remove('deal');void boardEl.offsetWidth;boardEl.classList.add('deal');}}`);
+    if(boardDealChanged&&matchMedia('(prefers-reduced-motion: no-preference)').matches){boardEl.classList.remove('deal');void boardEl.offsetWidth;boardEl.classList.add('deal');}}
+  boardEl.dataset.dealKey=boardDealKey;`);
 replaceRequired('function render(){\n  if(!G)return;', 'function render(){\n  if(!G)return;\n  const previous=RENDER_SNAPSHOT;', '렌더링 애니메이션 상태');
 const renderTail = [
   "  renderChat();",

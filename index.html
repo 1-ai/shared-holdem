@@ -1442,8 +1442,11 @@ function render(){
   $('#opps').innerHTML=T(range(G.n).filter(p=>p!==0).map(oppHTML).join(''));
   $('#seatYou').innerHTML=T(meHTML());
   const boardEl=$('#board'), boardHTMLNext=T(boardHTML());
+  const boardDealKey=JSON.stringify(G.comm.map(e=>[e.card.id,e.owner,e.revealed]));
+  const boardDealChanged=boardEl.dataset.dealKey!==boardDealKey;
   if(boardEl.innerHTML!==boardHTMLNext){boardEl.innerHTML=boardHTMLNext;
-    if(matchMedia('(prefers-reduced-motion: no-preference)').matches){boardEl.classList.remove('deal');void boardEl.offsetWidth;boardEl.classList.add('deal');}}
+    if(boardDealChanged&&matchMedia('(prefers-reduced-motion: no-preference)').matches){boardEl.classList.remove('deal');void boardEl.offsetWidth;boardEl.classList.add('deal');}}
+  boardEl.dataset.dealKey=boardDealKey;
   $('#controls').innerHTML=T(controlsHTML());updBet();
   if($('#infoDlg').open)$('#infoBody').innerHTML=T(infoHTML());
   if($('#deckDlg').open)$('#deckBody').innerHTML=T(decksHTML());
