@@ -229,6 +229,12 @@ dialog::backdrop{background:rgba(5,15,10,.6)}
 .netchip{white-space:nowrap;font-size:12px;padding:3px 10px;border-radius:99px;background:rgba(127,127,127,.15);align-self:center}
 .netchip.ok{background:color-mix(in srgb,#2fa36b 25%,transparent)}
 .netchip.bad{background:color-mix(in srgb,#d9534f 25%,transparent)}
+.netchip{border:0;color:var(--fg);font:inherit;cursor:pointer}
+.discard-mark{display:inline-flex;align-items:center;gap:5px;margin:2px 0 0 8px;color:var(--felt-muted);font-size:11px;white-space:nowrap}
+.discard-mark .card{--cw:26px;width:26px;height:37px;border-radius:4px;padding:2px}
+.discard-mark .card .bk{font-size:9px;padding:0 3px}
+.chip-flight{position:fixed;left:0;top:0;width:20px;height:20px;border-radius:50%;border:2px solid #f6d778;background:radial-gradient(circle at 35% 30%,#fff2ad,var(--brass) 55%,#8d6a24);box-shadow:0 2px 7px #0008;pointer-events:none;z-index:1000}
+.winner-seat,#seatYou.winner-seat{outline:2px solid var(--brass);outline-offset:2px}
 .helper{margin-top:12px;border:1px dashed var(--me);border-radius:12px;padding:10px 14px;font-size:13.5px;line-height:1.6;background:color-mix(in srgb,var(--me) 7%,transparent)}
 .helper .ht{font-weight:700;color:var(--me);margin-bottom:2px}
 .helper .ht small{font-weight:400;color:var(--muted);margin-left:6px;font-size:11.5px}
@@ -268,7 +274,7 @@ dialog::backdrop{background:rgba(5,15,10,.6)}
   header h1 small{display:block;margin:2px 0 0;font-size:11px}
   .hbtns{width:100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
   .hbtns button{min-height:44px;padding:8px 9px}
-  .hbtns .netchip{grid-column:1/-1;justify-self:start}
+  .hbtns .netchip{grid-column:1/-1;justify-self:start;min-height:0;padding:4px 10px}
   .layout{gap:9px}
   .table{padding:10px;border-radius:14px;gap:10px;box-shadow:inset 0 0 0 4px rgba(0,0,0,.18)}
   .opps{grid-template-columns:minmax(0,1fr);gap:7px}
@@ -287,10 +293,11 @@ dialog::backdrop{background:rgba(5,15,10,.6)}
   .card{border-radius:6px;padding:3px 4px 7px}
   .card.clickable:hover{transform:none}
   .card.sel{transform:translateY(-6px)}
-  .controls{padding:11px;gap:9px}
+  .controls{position:sticky;bottom:calc(6px + env(safe-area-inset-bottom,0px));z-index:10;padding:11px;gap:9px;max-height:min(50dvh,390px);overflow-y:auto;box-shadow:0 5px 18px rgba(0,0,0,.2)}
   .controls .hint{font-size:12.5px}
   .btns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
   .btns button{min-height:44px;padding:9px 8px}
+  .btns button.primary{grid-column:1/-1}
   .btns button:only-child{grid-column:1/-1}
   .slider{align-items:stretch;gap:7px}
   .slider input{flex-basis:100%;min-height:34px}
@@ -317,6 +324,10 @@ dialog::backdrop{background:rgba(5,15,10,.6)}
 @media (prefers-reduced-motion:no-preference){
   .board.deal .card:not(.empty){animation:mobileDeal .2s ease-out both}
   @keyframes mobileDeal{from{opacity:.55;transform:translateY(-5px) scale(.97)}to{opacity:1;transform:translateY(0) scale(1)}}
+  .winner-reveal{animation:winnerReveal .55s cubic-bezier(.2,.8,.2,1) both}
+  .winner-pop{animation:winnerPop .65s ease-out both}
+  @keyframes winnerReveal{0%{opacity:.45;transform:translateY(8px) scale(.98)}65%{opacity:1;transform:translateY(-2px) scale(1.015)}100%{transform:none}}
+  @keyframes winnerPop{0%{box-shadow:0 0 0 0 rgba(201,162,74,0)}45%{box-shadow:0 0 0 5px rgba(201,162,74,.45)}100%{box-shadow:0 0 0 2px rgba(201,162,74,.8)}}
 }
 @media (prefers-reduced-motion:reduce){
   .board .card:not(.empty){animation:none}
@@ -329,7 +340,7 @@ dialog::backdrop{background:rgba(5,15,10,.6)}
   <header>
     <h1>공유 홀덤<small>v1.6 · 당신 vs AI</small></h1>
     <div class="hbtns">
-      <span id="netChip" class="netchip" hidden></span>
+      <button id="netChip" type="button" class="netchip" hidden aria-label="온라인 연결 상태"></button>
       <button id="infoBtn" type="button" class="primary">카드 기록</button>
       <button id="helpBtn" type="button" aria-pressed="false">도우미 OFF</button>
       <button id="behindBtn" type="button">AI 비하인드</button>
@@ -393,6 +404,7 @@ dialog::backdrop{background:rgba(5,15,10,.6)}
         <button type="button" class="primary" id="joinBtn" disabled>참가</button>
       </div>
       <p id="netStatus" class="netstatus" aria-live="polite"></p>
+      <button type="button" id="netRetry" hidden>연결 다시 시도</button>
       <p class="muted" style="margin:0;font-size:11.5px">방장의 화면이 딜러 역할을 하고, 각 참가자에게는 그 사람이 봐도 되는 정보만 암호화해서 보냅니다. 방장이 페이지를 닫으면 게임이 끝나요.</p>
     </div>
     <button type="button" id="startCancel" hidden>취소하고 하던 게임으로</button>
@@ -612,7 +624,7 @@ function orderBest(h){
 // 자리 번호 0..n-1 = 시계 방향. 이 화면의 플레이어는 항상 0번(온라인 참가자 화면은 회전된 보기).
 const NAME=i=>`⟦${i}⟧`;
 const AINAMES=['AI 알파','AI 베타','AI 감마'];
-let G=null,TOKEN=0,SEQ=0,localRes=null,remoteRes={};
+let G=null,TOKEN=0,SEQ=0,localRes=null,remoteRes={},RENDER_SNAPSHOT=null;
 const $=s=>document.querySelector(s);
 const sleep=ms=>{const t=TOKEN;return new Promise((res,rej)=>setTimeout(()=>t===TOKEN?res():rej('abort'),ms));};
 const liveList=()=>G.A.filter(p=>!G.folded[p]);
@@ -641,6 +653,7 @@ async function choose(p,phase,data={}){
 
 function newGame(cfg){
   TOKEN++;localRes=null;remoteRes={};
+  RENDER_SNAPSHOT=null;
   const n=cfg.seats.length;
   G={gid:Math.random().toString(36).slice(2,8),mode:cfg.mode,N:cfg.N,n,seats:cfg.seats.map(s=>({...s})),names:cfg.seats.map(s=>s.name),
     out:Array(n).fill(false),stack:Array(n).fill(cfg.N),first:(Math.random()*n)|0,round:0,deck:shuffle(FULL.slice()),pile:[],
@@ -1207,21 +1220,25 @@ function handCards(p){
   return(G.hand[p]||[]).map(c=>{
     if(showFace)return cardHTML(c,sdDeco(c));
     if(G.pub.has(c.id))return cardHTML(c,{tag:'공개',tagCls:'t-ai'});
-    return cardHTML(c,{back:true,neutral:true});
+    return cardHTML(c,{back:true});
   }).join('');
 }
 const BUBBLE_MS=9000;
 function renderSeats(){if(!G)return;$('#opps').innerHTML=T(range(G.n).filter(p=>p!==0).map(oppHTML).join(''));$('#seatYou').innerHTML=T(meHTML());}
+function discardMark(p){
+  const c=G.rinfo&&G.rinfo.discard&&G.rinfo.discard[p];if(!c)return'';
+  return`<div class="discard-mark" aria-label="비공개 폐기 카드, ${c.pack}팩">${cardHTML(c,{back:true})}<span>폐기 · 비공개</span></div>`;
+}
 function bubbleHTML(p){const b=G.lastSay&&G.lastSay[p];if(!b||Date.now()-b.t>BUBBLE_MS)return'';
   const e=String(b.text).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])).replace(/⟦/g,'[');
   return`<div class="bubble${p===0?' me':''}">${e}</div>`;}
 function oppHTML(p){
   const sd=G.showdown,cls=['oseat',G.out[p]?'out':'',G.A.includes(p)&&G.folded[p]?'fold':'',G.turn===p?'turn':''].join(' ');
   let hn='';if(sd&&sd.L.includes(p))hn=`<div class="hn">${sd.desc[p].t}${sd.won[p]?` · +${sd.won[p]}`:''}</div>`;
-  return`<div class="${cls}">${bubbleHTML(p)}<div class="seat-info"><div class="nm">${NAME(p)} ${badges(p)}</div>
+  return`<div class="${cls}${G.won&&G.won[p]>0?' winner-seat':''}" data-seat="${p}">${bubbleHTML(p)}<div class="seat-info"><div class="nm">${NAME(p)} ${badges(p)}</div>
     <div class="chips">◉ ${G.stack[p]}<small>남은 칩</small></div>
     <div class="sub">이번 라운드 건 칩 <b>${G.commit[p]}</b>${G.say[p]?` · ${G.say[p]}`:''}</div>${hn}</div>
-    <div class="cards">${G.out[p]?'':handCards(p)}</div></div>`;
+    <div class="cards">${G.out[p]?'':handCards(p)}</div>${discardMark(p)}</div>`;
 }
 function meHTML(){
   const u=G.ui,sd=G.showdown,sel=['community','discard','replace','replace2'].includes(u.phase);
@@ -1230,11 +1247,11 @@ function meHTML(){
   let hn='';
   if(sd&&sd.L.includes(0))hn=`<div class="hn">${sd.desc[0].t}${sd.won[0]?` · +${sd.won[0]}`:''}</div>`;
   else if(G.hand[0].length===2){const h=evalAny(G.hand[0],knownComm());hn=`<div class="live">내가 아는 카드 기준: <b>${describe(h).t}</b></div>`;}
-  $('#seatYou').classList.toggle('turn',G.turn===0);
+  $('#seatYou').classList.toggle('turn',G.turn===0);$('#seatYou').classList.toggle('winner-seat',!!(G.won&&G.won[0]>0));
   return`${bubbleHTML(0)}<div class="seat-info"><div class="nm">${NAME(0)} ${badges(0)}</div>
     <div class="chips">◉ ${G.stack[0]}<small>남은 칩</small></div>
     <div class="sub">이번 라운드에 건 칩 총 <b>${G.commit[0]}</b>${G.say[0]?` · ${G.say[0]}`:''}</div>${hn}</div>
-    <div class="cards">${G.out[0]?'<span class="muted">탈락 — 관전 중</span>':cards}</div>`;
+    <div class="cards">${G.out[0]?'<span class="muted">탈락 — 관전 중</span>':cards}</div>${discardMark(0)}`;
 }
 const thrOf=()=>10*(G.m||2)+10;
 function boardHTML(){
@@ -1421,6 +1438,7 @@ function T(h){
 }
 function render(){
   if(!G)return;
+  const previous=RENDER_SNAPSHOT;
   $('#opps').innerHTML=T(range(G.n).filter(p=>p!==0).map(oppHTML).join(''));
   $('#seatYou').innerHTML=T(meHTML());
   const boardEl=$('#board'), boardHTMLNext=T(boardHTML());
@@ -1433,6 +1451,30 @@ function render(){
   const lg=$('#log');lg.innerHTML=T(G.log.filter(l=>l.only===undefined||l.only===0).map(l=>`<div class="${l.cls}">${l.html}</div>`).join(''));lg.scrollTop=lg.scrollHeight;
   if(G.mode==='online')netPush();
   renderChat();
+  const wonNow=!!(G.showdown||(G.won&&G.won.some(x=>x>0)));
+  if(previous&&previous.gid===G.gid){
+    if(previous.stack)for(let p=0;p<G.n;p++){
+      const delta=G.stack[p]-previous.stack[p];if(!delta)continue;
+      const player=p===0?$('#seatYou'):document.querySelector(`.oseat[data-seat="${p}"]`);
+      const seatChip=player&&player.querySelector('.chips'),pot=$('#board .pot');
+      if(delta<0)flyChip(seatChip,pot);else flyChip(pot,seatChip);
+    }
+    if(wonNow&&!previous.winner){
+      document.querySelector('.controls .sd,.controls .result')?.classList.add('winner-reveal');
+      document.querySelectorAll('.winner-seat,#seatYou.winner-seat').forEach(el=>el.classList.add('winner-pop'));
+    }
+  }
+  RENDER_SNAPSHOT={gid:G.gid,stack:G.stack.slice(),winner:wonNow};
+}
+function flyChip(from,to){
+  if(!from||!to||!window.matchMedia||window.matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+  const a=from.getBoundingClientRect(),b=to.getBoundingClientRect();
+  if(!a.width||!b.width)return;
+  const x=a.left+a.width/2-10,y=a.top+a.height/2-10,dx=b.left+b.width/2-(a.left+a.width/2),dy=b.top+b.height/2-(a.top+a.height/2);
+  const token=document.createElement('span');token.className='chip-flight';token.setAttribute('aria-hidden','true');token.style.transform=`translate(${x}px,${y}px) scale(.7)`;document.body.append(token);
+  if(typeof token.animate!=='function'){token.remove();return;}
+  const motion=token.animate([{transform:`translate(${x}px,${y}px) scale(.7)`,opacity:0},{transform:`translate(${x+dx*.72}px,${y+dy*.72}px) scale(1.15)`,opacity:1,offset:.72},{transform:`translate(${x+dx}px,${y+dy}px) scale(.5)`,opacity:0}],{duration:460,easing:'cubic-bezier(.2,.75,.3,1)'});
+  motion.onfinish=()=>token.remove();
 }
 
 // ───────── 입력 ─────────
@@ -1519,7 +1561,7 @@ async function deriveK(kp,pk){
   return CRY.deriveKey({name:'ECDH',public:k},kp.privateKey,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);}
 async function seal(key,obj){const iv=crypto.getRandomValues(new Uint8Array(12));const ct=new Uint8Array(await CRY.encrypt({name:'AES-GCM',iv},key,new TextEncoder().encode(JSON.stringify(obj))));return{iv:b64(iv),ct:b64(ct)};}
 async function open_(key,m){const pt=await CRY.decrypt({name:'AES-GCM',iv:ub64(m.iv)},key,ub64(m.ct));return JSON.parse(new TextDecoder().decode(pt));}
-const netStatus=h=>{$('#netStatus').innerHTML=h;};
+const netStatus=(h,retry='')=>{$('#netStatus').innerHTML=h;const b=$('#netRetry');b.hidden=!retry;if(retry)b.dataset.retry=retry;};
 const LABELS=['A','B','C','D'];
 function updHeader(){
   const on=!!(G&&G.mode!=='ai');$('#behindBtn').hidden=on;
@@ -1528,12 +1570,13 @@ function updHeader(){
 }
 function updNetChip(){
   const c=$('#netChip');if(!NET.role){c.hidden=true;return;}c.hidden=false;
-  let ok,txt;
+  let ok,txt,retry=false;
   if(NET.role==='host'){const ps=NET.named?NET.named.peers():[];
-    if(G&&G.mode==='online'){const rs=remoteSeats().filter(p=>!G.out[p]);const on=rs.filter(p=>ps.some(x=>x.peer===G.seats[p].peer)).length;ok=on===rs.length;txt=`연결 ${on}/${rs.length}명`;}
-    else{ok=NET.lobby.length>0;txt=`참가 ${NET.lobby.length}명 대기`;}}
-  else{ok=Date.now()-NET.lastRx<8000;txt=ok?`${NET.myLabel?`플레이어 ${NET.myLabel} · `:''}방장과 연결됨`:NET.lastRx?'방장 응답 없음':'방장 기다리는 중';}
-  c.className='netchip '+(ok?'ok':'bad');c.textContent=`방 ${NET.code} · ${txt}`;
+    if(G&&G.mode==='online'){const rs=remoteSeats().filter(p=>!G.out[p]);const on=rs.filter(p=>ps.some(x=>x.peer===G.seats[p].peer)).length;ok=on===rs.length;retry=!ok;txt=`연결 ${on}/${rs.length}명`;}
+    else{ok=true;txt=`참가 ${NET.lobby.length}명 대기`;}}
+  else{ok=Date.now()-NET.lastRx<8000;retry=!ok;txt=ok?`${NET.myLabel?`플레이어 ${NET.myLabel} · `:''}방장과 연결됨`:NET.lastRx?'방장 응답 없음':'방장 기다리는 중';}
+  c.className='netchip '+(ok?'ok':'bad');c.textContent=`방 ${NET.code} · ${txt}${ok?'':' · 탭해 재시도'}`;
+  c.disabled=!retry;c.title=retry?'연결이 불안정합니다. 눌러서 다시 연결해 보세요.':'온라인 연결 상태';c.setAttribute('aria-label',c.title);
 }
 async function netLeave(){
   NET.offs.forEach(f=>{try{f();}catch(e){}});NET.offs=[];clearInterval(NET.timer);NET.timer=null;
@@ -1544,12 +1587,12 @@ async function netLeave(){
 }
 function randCode(){const A='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';let s='';for(let i=0;i<5;i++)s+=A[(Math.random()*A.length)|0];return s;}
 async function hostRoom(){
-  const room=await ROOMP;if(!room||!CRY)return;
+  const room=await ROOMP;if(!room||!CRY){netStatus('온라인 연결을 사용할 수 없어요. 인터넷 연결과 브라우저의 WebRTC 지원을 확인해 주세요.','host');return;}
   await netLeave();if(G&&G.mode!=='ai'){TOKEN++;localRes=null;remoteRes={};G=null;}
   NET.N=Math.min(500,Math.max(2,parseInt($('#hostChips').value,10)||30));NET.max=+$('#hostMax').value||4;NET.fill=$('#hostFill').checked;
   NET.kp=await genKP();NET.pub=await pubJwk(NET.kp);
   const code=randCode();netStatus('방 여는 중…');
-  let named;try{named=await room.join('sh-'+code.toLowerCase());}catch(e){netStatus(`방을 열지 못했어요 (${e&&e.code||'오류'}).`);return;}
+  let named;try{named=await room.join('sh-'+code.toLowerCase());}catch(e){netStatus(`방을 열지 못했어요 (${e&&e.code||'오류'}). 인터넷을 확인하고 다시 시도해 주세요.`,'host');return;}
   Object.assign(NET,{named,role:'host',code,lobby:[],started:false});
   NET.offs.push(named.on('hello',async m=>{
     if(m.sameTab||!m.data||!m.data.pk)return;
@@ -1626,11 +1669,12 @@ function buildView(v){
   const view={gid:G.gid,N:G.N,n,nm:arr(G.names),st:arr(G.stack),f:R(G.first),rd:G.round,sg:G.stage||0,m:G.m,A:G.A.map(R),out:arr(G.out),fd:arr(G.folded),
     tu:R(G.turn),dl:G.deck.length,pi:G.pile.map(e=>e.seen==='all'||(Array.isArray(e.seen)&&e.seen.includes(v))?e.card.id:-1),pg:G.pile.map(e=>e.grace?1:0).join(''),
     rs:[G.resh.announced?1:0,G.resh.left],
-    h:arr(G.hand.map((hh,p)=>hh.map(c=>p===v||G.pub.has(c.id)||showH(p)?c.id:-3))),
+    h:arr(G.hand.map((hh,p)=>hh.map(c=>p===v||G.pub.has(c.id)||showH(p)?c.id:c.pack==='A'?-3:-4))),
     cm:G.comm.map(e=>[e.owner===v||e.revealed?e.card.id:(e.card.pack==='A'?-1:-2),R(e.owner),e.revealed?1:0]),
     cmt:arr(G.commit),sy:arr(G.say),pb:[...G.pub],
     sd:sd?{L:sd.L.map(R),pots:sd.pots.map(pt=>[pt.amt,pt.win.map(R)]),won:arr(sd.won),m:tk(sd.msg)}:0,
     po:G.publicOut.map(c=>c.id),dc:G.rinfo.discard[v]?G.rinfo.discard[v].id:-9,
+    dcp:arr(G.rinfo.discard.map((c,p)=>!c?-9:p===v?c.id:c.pack==='A'?-1:-2)),
     rp:arr(range(n).map(p=>{const r=G.rinfo.repl[p];return!r?0:r==='keep'?1:[r.old.id,p===v?r.nc.id:-9];})),
     rp2:arr(range(n).map(p=>{const r=G.rinfo.repl2[p];return!r?0:r==='keep'?1:[r.old.id,r.nc.id];})),
     hs:G.hist.filter(h=>!(h.kind==='discard'&&h.p!==v)).map(h=>h.kind==='resh'?[h.round,'x',h.n]:[h.round,h.kind==='discard'?'d':h.kind==='repl'?'r':'s',R(h.p),h.card.id]).slice(-30),
@@ -1646,7 +1690,7 @@ function netSendDecks(){
   NET.named.emit('dk',{d:enc(G.deck.map(c=>c.id)),p:enc(G.pile.map(e=>e.card.id)),g:enc(G.pile.filter(e=>e.grace).map(e=>e.card.id))}).catch(()=>{});
 }
 async function joinRoom(){
-  const room=await ROOMP;if(!room||!CRY)return;
+  const room=await ROOMP;if(!room||!CRY){netStatus('온라인 연결을 사용할 수 없어요. 인터넷 연결과 브라우저의 WebRTC 지원을 확인해 주세요.','join');return;}
   const code=($('#joinCode').value||'').trim().toUpperCase();
   if(!/^[A-Z0-9]{5}$/.test(code)){netStatus('방 코드 5자리를 입력해 주세요.');return;}
   await netLeave();TOKEN++;localRes=null;remoteRes={};G=null;
@@ -1655,7 +1699,7 @@ async function joinRoom(){
   let tok=null;try{tok=localStorage.getItem('sh_tok_'+code);}catch(e){}
   if(!tok){tok=Math.random().toString(36).slice(2)+Math.random().toString(36).slice(2);try{localStorage.setItem('sh_tok_'+code,tok);}catch(e){}}
   NET.tok=tok;
-  let named;try{named=await room.join('sh-'+code.toLowerCase());}catch(e){netStatus(`참가하지 못했어요 (${e&&e.code||'오류'}).`);return;}
+  let named;try{named=await room.join('sh-'+code.toLowerCase());}catch(e){netStatus(`참가하지 못했어요 (${e&&e.code||'오류'}). Wi-Fi나 다른 네트워크에서 다시 시도해 보세요.`,'join');return;}
   Object.assign(NET,{named,role:'guest',code,lastRx:0});
   NET.offs.push(named.on('hk',async m=>{
     if(!m.data||m.data.to!==myX)return;
@@ -1686,7 +1730,7 @@ function netSendAct(v){
   G.ui={phase:'wait',sel:[],msg:'전송 중…',seq:G.ui.seq};render();
 }
 let hidN=0;
-const vcard=x=>x>=0?FULL[x]:{id:-(++hidN),r:-1,s:'?',pack:x===-1?'A':x===-2?'B':'?',hidden:true};
+const vcard=x=>x>=0?FULL[x]:{id:-(++hidN),r:-1,s:'?',pack:x===-1||x===-3?'A':x===-2||x===-4?'B':'?',hidden:true};
 function applyView(d){
   try{
     hidN=0;
@@ -1697,7 +1741,7 @@ function applyView(d){
       resh:{announced:!!d.rs[0],left:d.rs[1]},hand:d.h.map(a=>a.map(vcard)),
       comm:d.cm.map(e=>({card:vcard(e[0]),owner:e[1],revealed:!!e[2]})),commit:d.cmt,bet:Array(n).fill(0),say:d.sy,pub:new Set(d.pb||[]),
       publicOut:d.po.map(x=>FULL[x]),
-      rinfo:{discard:[d.dc>=0?FULL[d.dc]:null],repl:d.rp.map(r=>r===0?null:r===1?'keep':{old:FULL[r[0]],nc:r[1]>=0?FULL[r[1]]:null}),
+      rinfo:{discard:d.dcp?d.dcp.map(x=>x===-9?null:x>=0?FULL[x]:vcard(x)):[d.dc>=0?FULL[d.dc]:null],repl:d.rp.map(r=>r===0?null:r===1?'keep':{old:FULL[r[0]],nc:r[1]>=0?FULL[r[1]]:null}),
         repl2:d.rp2.map(r=>r===0?null:r===1?'keep':{old:FULL[r[0]],nc:FULL[r[1]]})},
       hist:d.hs.map(h=>h[1]==='x'?{round:h[0],kind:'resh',n:h[2]}:{round:h[0],kind:h[1]==='d'?'discard':h[1]==='r'?'repl':'repl2',p:h[2],card:FULL[h[3]]}),
       dblocks:(d.db||[]).map(b=>({r:b[0],n:b[1],intact:!!b[2],known:(b[3].match(/../g)||[]).map(x=>FULL[parseInt(x,36)])})),
@@ -1728,12 +1772,22 @@ document.querySelectorAll('.modes button').forEach(b=>b.addEventListener('click'
   document.querySelectorAll('.modes button').forEach(x=>{x.classList.toggle('on',x===b);x.setAttribute('aria-selected',x===b);});
   $('#paneAI').hidden=startMode!=='ai';$('#paneOnline').hidden=startMode!=='online';
 }));
+$('#netRetry').addEventListener('click',()=>{
+  const mode=$('#netRetry').dataset.retry;$('#netRetry').disabled=true;$('#netRetry').textContent='연결을 다시 시도하는 중…';
+  const attempt=mode==='host'?hostRoom():joinRoom();
+  Promise.resolve(attempt).finally(()=>{$('#netRetry').disabled=false;$('#netRetry').textContent='연결 다시 시도';});
+});
+$('#netChip').addEventListener('click',()=>{
+  if(!NET.named||!NET.named.reconnect)return;
+  $('#netChip').disabled=true;$('#netChip').textContent=`방 ${NET.code} · 재연결 중…`;
+  NET.named.reconnect();setTimeout(updNetChip,1200);setTimeout(updNetChip,3200);
+});
 $('#hostBtn').addEventListener('click',hostRoom);
 $('#hostStart').addEventListener('click',hostStart);
 $('#joinBtn').addEventListener('click',joinRoom);
 ROOMP.then(r=>{
   const ok=!!(r&&CRY);
-  $('#netAvail').textContent=ok?'실시간 연결 가능 — 한 명이 방을 만들고, 나머지는 같은 주소에서 방 코드로 참가하세요 (최대 4인, 브라우저끼리 직접 연결).'
+  $('#netAvail').textContent=ok?'실시간 연결 가능 — 한 명이 방을 만들고, 나머지는 같은 주소에서 방 코드로 참가하세요. 일부 LTE/5G나 회사 Wi-Fi에서는 직접 연결이 막힐 수 있어요. 실패하면 다시 시도하거나 Wi-Fi와 모바일망을 바꿔 보세요.'
     :'온라인 대전을 쓸 수 없어요. 실시간 연결 라이브러리(PeerJS)를 불러오지 못했거나 이 브라우저가 WebRTC를 지원하지 않아요. 새로고침하거나 다른 브라우저로 열어 보세요.';
   $('#hostBtn').disabled=!ok;$('#joinBtn').disabled=!ok;
 });

@@ -152,6 +152,12 @@
       },
       onPeers(cb) { peerSubs.add(cb); return () => peerSubs.delete(cb); },
       peers() { return members.map(id => ({ peer: id, self: id === me })); },
+      reconnect() {
+        if (left) return false;
+        if (retryT) { clearTimeout(retryT); retryT = 0; }
+        scheduleRetry(0);
+        return true;
+      },
       get self() { return me; },
       leave() { left = true; cleanup(); subs.clear(); peerSubs.clear(); return Promise.resolve(); },
     };
